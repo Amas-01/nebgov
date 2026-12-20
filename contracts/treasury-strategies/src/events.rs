@@ -98,3 +98,43 @@ pub fn emit_withdrawal_claimed(env: &Env, withdrawal_id: u64, actual_amount: i12
         },
     );
 }
+
+pub const STRATEGY_UPDATED_TOPIC: &str = "StratUpd";
+pub const STRATEGY_REACTIVATED_TOPIC: &str = "StratReact";
+
+#[derive(Clone)]
+#[contracttype]
+pub struct StrategyUpdatedEvent {
+    pub strategy_id: u64,
+    pub max_allocation_bps: u32,
+    pub withdrawal_cooldown_ledgers: u32,
+}
+
+#[derive(Clone)]
+#[contracttype]
+pub struct StrategyReactivatedEvent {
+    pub strategy_id: u64,
+}
+
+pub fn emit_strategy_updated(
+    env: &Env,
+    strategy_id: u64,
+    max_allocation_bps: u32,
+    withdrawal_cooldown_ledgers: u32,
+) {
+    env.events().publish(
+        (Symbol::new(env, STRATEGY_UPDATED_TOPIC), strategy_id),
+        StrategyUpdatedEvent {
+            strategy_id,
+            max_allocation_bps,
+            withdrawal_cooldown_ledgers,
+        },
+    );
+}
+
+pub fn emit_strategy_reactivated(env: &Env, strategy_id: u64) {
+    env.events().publish(
+        (Symbol::new(env, STRATEGY_REACTIVATED_TOPIC), strategy_id),
+        StrategyReactivatedEvent { strategy_id },
+    );
+}

@@ -513,3 +513,58 @@ export class TreasuryStrategiesClient {
     );
   }
 }
+
+/**
+ * Calldata encoders for treasury-strategies contract invocations submitted
+ * through the treasury multisig / governance flow.
+ */
+export function encodeTreasuryStrategiesRegisterArgs(
+  admin: string,
+  adapter: string,
+  token: string,
+  maxAllocationBps: number,
+  withdrawalCooldownLedgers: number,
+): xdr.ScVal[] {
+  return [
+    nativeToScVal(admin, { type: "address" }),
+    nativeToScVal(adapter, { type: "address" }),
+    nativeToScVal(token, { type: "address" }),
+    nativeToScVal(maxAllocationBps, { type: "u32" }),
+    nativeToScVal(withdrawalCooldownLedgers, { type: "u32" }),
+  ];
+}
+
+export function encodeTreasuryStrategiesUpdateArgs(
+  admin: string,
+  strategyId: number,
+  maxAllocationBps: number,
+  withdrawalCooldownLedgers: number,
+): xdr.ScVal[] {
+  return [
+    nativeToScVal(admin, { type: "address" }),
+    nativeToScVal(strategyId, { type: "u64" }),
+    nativeToScVal(maxAllocationBps, { type: "u32" }),
+    nativeToScVal(withdrawalCooldownLedgers, { type: "u32" }),
+  ];
+}
+
+export function encodeTreasuryStrategiesReactivateArgs(
+  admin: string,
+  strategyId: number,
+): xdr.ScVal[] {
+  return [
+    nativeToScVal(admin, { type: "address" }),
+    nativeToScVal(strategyId, { type: "u64" }),
+  ];
+}
+
+export function encodeTreasuryStrategiesDeactivateArgs(
+  admin: string,
+  strategyId: number,
+): xdr.ScVal[] {
+  return [
+    nativeToScVal(admin, { type: "address" }),
+    nativeToScVal(strategyId, { type: "u64" }),
+  ];
+}
+

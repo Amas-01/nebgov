@@ -204,3 +204,71 @@ fn test_get_treasury_returns_configured_treasury() {
     let (_env, client, _admin, treasury, _token, _sac_admin) = setup();
     assert_eq!(client.get_treasury(), treasury);
 }
+#[test]
+#[should_panic(expected = "Error(Contract, #12)")]
+fn test_register_strategy_rejects_zero_max_allocation_bps() {
+    let (env, client, admin, _treasury, token, _sac_admin) = setup();
+    let adapter_id = env.register(MockAdapter, ());
+    client.register_strategy(&admin, &adapter_id, &token, &0, &COOLDOWN);
+}
+
+#[test]
+fn test_update_strategy_updates_cap_and_cooldown() {
+    let (env, client, admin, _treasury, token, _sac_admin) = setup();
+    let (strategy_id, _adapter_id) = register_adapter(&env, &client, &admin, &token, 10_000);
+
+    client.update_strategy(&admin, &strategy_id, &5_000, &200);
+
+    let strategy = client.get_strategy(&strategy_id);
+    assert_eq!(strategy.max_allocation_bps, 5_000);
+    assert_eq!(strategy.withdrawal_cooldown_ledgers, 200);
+    assert!(strategy.active);
+}
+
+#[test]
+#[should_panic(expected = "Error(Contract, #12)")]
+fn test_update_strategy_rejects_zero_max_allocation_bps() {
+    let (env, client, admin, _treasury, token, _sac_admin) = setup();
+    let (strategy_id, _adapter_id) = register_adapter(&env, &client, &admin, &token, 10_000);
+    client.update_strategy(&admin, &strategy_id, &0, &COOLDOWN);
+}
+
+#[test]
+fn test_reactivate_strategy_allows_deposits_again() {
+    let (env, client, admin, treasury, token, _sac_admin) = setup();
+    let (strategy_id, _adapter_id) = register_adapter(&env, &client, &admin, &token, 10_000);
+
+    client.deactivate_strategy(&admin, &strategy_id);
+    let deposit_result = client.try_deposit(&treasury, &token, &50);
+    assert!(deposit_result.is_err());
+
+    client.reactivate_strategy(&admin, &strategy_id);
+    client.deposit(&treasury, &token, &50);
+
+    let allocation = client.get_allocation(&strategy_id);
+    assert_eq!(allocation.amount, 50);
+    let strategy = client.get_strategy(&strategy_id);
+    assert!(strategy.active);
+}
+
+#[test]
+fn test_update_strategy_rejected_from_non_admin() {
+    let (env, client, admin, _treasury, token, _sac_admin) = setup();
+    let (strategy_id, _adapter_id) = register_adapter(&env, &client, &admin, &token, 10_000);
+    let intruder = Address::generate(&env);
+
+    let result = client.try_update_strategy(&intruder, &strategy_id, &5_000, &COOLDOWN);
+    assert!(result.is_err());
+}
+
+#[test]
+fn test_reactivate_strategy_rejected_from_non_admin() {
+    let (env, client, admin, _treasury, token, _sac_admin) = setup();
+    let (strategy_id, _adapter_id) = register_adapter(&env, &client, &admin, &token, 10_000);
+    client.deactivate_strategy(&admin, &strategy_id);
+    let intruder = Address::generate(&env);
+
+    let result = client.try_reactivate_strategy(&intruder, &strategy_id);
+    assert!(result.is_err());
+}
+

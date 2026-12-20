@@ -41,7 +41,13 @@ export { ProposalBondsClient } from "./proposalBonds";
 export type { ProposalBondsConfig } from "./proposalBonds";
 export { VotingRewardsClient } from "./votingRewards";
 export type { VotingRewardsConfig } from "./votingRewards";
-export { TreasuryStrategiesClient } from "./treasuryStrategies";
+export {
+  TreasuryStrategiesClient,
+  encodeTreasuryStrategiesRegisterArgs,
+  encodeTreasuryStrategiesUpdateArgs,
+  encodeTreasuryStrategiesReactivateArgs,
+  encodeTreasuryStrategiesDeactivateArgs,
+} from "./treasuryStrategies";
 export type { TreasuryStrategiesConfig } from "./treasuryStrategies";
 export {
   TreasuryStreamsClient,

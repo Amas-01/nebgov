@@ -127,7 +127,7 @@ impl TreasuryStrategiesContract {
     ) -> u64 {
         admin.require_auth();
         Self::require_admin(&env, &admin);
-        if max_allocation_bps as i128 > BPS_DENOMINATOR {
+        if max_allocation_bps == 0 || max_allocation_bps as i128 > BPS_DENOMINATOR {
             env.panic_with_error(TreasuryStrategiesError::InvalidBps);
         }
 
@@ -186,6 +186,59 @@ impl TreasuryStrategiesContract {
             .extend_ttl(&strategy_key, TTL_LEDGERS, TTL_LEDGERS);
 
         emit_strategy_deactivated(&env, strategy_id);
+    }
+
+    pub fn update_strategy(
+        env: Env,
+        admin: Address,
+        strategy_id: u64,
+        max_allocation_bps: u32,
+        withdrawal_cooldown_ledgers: u32,
+    ) {
+        admin.require_auth();
+        Self::require_admin(&env, &admin);
+        if max_allocation_bps == 0 || max_allocation_bps as i128 > BPS_DENOMINATOR {
+            env.panic_with_error(TreasuryStrategiesError::InvalidBps);
+        }
+
+        let strategy_key = DataKey::Strategy(strategy_id);
+        let mut strategy: Strategy = env
+            .storage()
+            .persistent()
+            .get(&strategy_key)
+            .unwrap_or_else(|| env.panic_with_error(TreasuryStrategiesError::StrategyNotFound));
+        strategy.max_allocation_bps = max_allocation_bps;
+        strategy.withdrawal_cooldown_ledgers = withdrawal_cooldown_ledgers;
+        env.storage().persistent().set(&strategy_key, &strategy);
+        env.storage()
+            .persistent()
+            .extend_ttl(&strategy_key, TTL_LEDGERS, TTL_LEDGERS);
+
+        emit_strategy_updated(
+            &env,
+            strategy_id,
+            max_allocation_bps,
+            withdrawal_cooldown_ledgers,
+        );
+    }
+
+    pub fn reactivate_strategy(env: Env, admin: Address, strategy_id: u64) {
+        admin.require_auth();
+        Self::require_admin(&env, &admin);
+
+        let strategy_key = DataKey::Strategy(strategy_id);
+        let mut strategy: Strategy = env
+            .storage()
+            .persistent()
+            .get(&strategy_key)
+            .unwrap_or_else(|| env.panic_with_error(TreasuryStrategiesError::StrategyNotFound));
+        strategy.active = true;
+        env.storage().persistent().set(&strategy_key, &strategy);
+        env.storage()
+            .persistent()
+            .extend_ttl(&strategy_key, TTL_LEDGERS, TTL_LEDGERS);
+
+        emit_strategy_reactivated(&env, strategy_id);
     }
 
     pub fn deposit(env: Env, caller: Address, token: Address, amount: i128) {
