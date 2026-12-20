@@ -12,6 +12,8 @@ const PERSISTENT_TTL_LEDGERS: u32 = 6_307_200;
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum WrapperError {
     NotInitialized = 1,
+    /// The requested ledger is in the future.
+    FutureLedger = 2,
 }
 
 /// A voting power checkpoint at a specific ledger sequence.
@@ -391,6 +393,9 @@ impl TokenVotesWrapperContract {
 
     /// Get snapshot voting power at a past ledger.
     pub fn get_past_votes(env: Env, account: Address, ledger: u32) -> i128 {
+        if ledger > env.ledger().sequence() {
+            env.panic_with_error(WrapperError::FutureLedger);
+        }
         let key = DataKey::Checkpoints(account);
         let cps: Vec<Checkpoint> = env
             .storage()
@@ -403,6 +408,9 @@ impl TokenVotesWrapperContract {
 
     /// Get total wrapped token supply at a past ledger.
     pub fn get_past_total_supply(env: Env, ledger: u32) -> i128 {
+        if ledger > env.ledger().sequence() {
+            env.panic_with_error(WrapperError::FutureLedger);
+        }
         let key = DataKey::TotalCheckpoints;
         let cps: Vec<Checkpoint> = env
             .storage()
@@ -760,5 +768,55 @@ mod tests {
             wrapper.try_lock_withdrawal(&admin, &user, &1000_u32),
             Err(Ok(WrapperError::NotInitialized))
         ));
+    }
+
+    #[test]
+    fn test_get_past_votes_rejects_future_ledger() {
+        let env = Env::default();
+        env.mock_all_auths();
+
+        let admin = Address::generate(&env);
+        let user = Address::generate(&env);
+
+        let sac = env.register_stellar_asset_contract_v2(admin.clone());
+        let token_addr = sac.address();
+        soroban_sdk::token::StellarAssetClient::new(&env, &token_addr).mint(&user, &1000_i128);
+
+        let wrapper_id = env.register(TokenVotesWrapperContract, ());
+        let wrapper = TokenVotesWrapperContractClient::new(&env, &wrapper_id);
+        wrapper.initialize(&admin, &token_addr);
+        wrapper.deposit(&user, &100_i128);
+
+        let current = env.ledger().sequence();
+        let err = wrapper
+            .try_get_past_votes(&user, &(current + 1))
+            .unwrap_err()
+            .unwrap();
+        assert_eq!(err, WrapperError::FutureLedger.into());
+    }
+
+    #[test]
+    fn test_get_past_total_supply_rejects_future_ledger() {
+        let env = Env::default();
+        env.mock_all_auths();
+
+        let admin = Address::generate(&env);
+        let user = Address::generate(&env);
+
+        let sac = env.register_stellar_asset_contract_v2(admin.clone());
+        let token_addr = sac.address();
+        soroban_sdk::token::StellarAssetClient::new(&env, &token_addr).mint(&user, &1000_i128);
+
+        let wrapper_id = env.register(TokenVotesWrapperContract, ());
+        let wrapper = TokenVotesWrapperContractClient::new(&env, &wrapper_id);
+        wrapper.initialize(&admin, &token_addr);
+        wrapper.deposit(&user, &100_i128);
+
+        let current = env.ledger().sequence();
+        let err = wrapper
+            .try_get_past_total_supply(&(current + 1))
+            .unwrap_err()
+            .unwrap();
+        assert_eq!(err, WrapperError::FutureLedger.into());
     }
 }
