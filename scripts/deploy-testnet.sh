@@ -1,460 +1,113 @@
-#!/usr/bin/env bash
-# ============================================================
-# scripts/deploy-testnet.sh
-#
-# Deploy all NebGov contracts to Stellar testnet.
-#
-# Usage:
-#   ./scripts/deploy-testnet.sh              # uses .env.testnet
-#   ENV_FILE=.env.custom ./scripts/deploy-testnet.sh
-#
-# The script is idempotent — re-running it skips contracts that
-# already have an address recorded in the env file.
-# ============================================================
-set -euo pipefail
+import { CID } from 'multiformats/cid'
+import { sha256 } from 'multiformats/hashes/sha2'
+import { equals } from 'multiformats/bytes'
+import * as raw from 'multiformats/codecs/raw'
+import * as dagPb from '@ipld/dag-pb'
+import { CarBlockIterator } from '@ipld/car'
 
-# ---- Resolve paths -------------------------------------------------
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-ROOT_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
-ENV_FILE="${ENV_FILE:-$ROOT_DIR/.env.testnet}"
+export type VerifyFailure =
+  | 'hash_mismatch'      // content does not hash to its CID: CORRUPTION / SUBSTITUTION
+  | 'invalid_car'        // root not in CAR or CAR unparsable
+  | 'missing_blocks'     // DAG links point to blocks not returned
+  | 'unsupported_codec'
+  | 'unsupported_hash'
+  | 'too_large'
+  | 'fetch_failed'       // network/HTTP problem: NOT evidence of corruption
 
-# ---- Colours / helpers ---------------------------------------------
-RED='\033[0;31m'
-GREEN='\033[0;32m'
-YELLOW='\033[1;33m'
-CYAN='\033[0;36m'
-NC='\033[0m' # No Colour
+export type VerifyResult =
+  | { ok: true; blocks: number; bytes: number }
+  | { ok: false; reason: VerifyFailure; detail: string }
 
-info()  { printf '%b[info]%b  %s\n' "$CYAN" "$NC" "$*"; }
-ok()    { printf '%b[ok]%b    %s\n' "$GREEN" "$NC" "$*"; }
-warn()  { printf '%b[skip]%b  %s\n' "$YELLOW" "$NC" "$*"; }
-fail()  { printf '%b[error]%b %s\n' "$RED" "$NC" "$*" >&2; exit 1; }
-
-# ---- Load / bootstrap env file -------------------------------------
-if [[ -f "$ENV_FILE" ]]; then
-  info "Loading env from $ENV_FILE"
-  set -a
-  # shellcheck source=/dev/null
-  source "$ENV_FILE"
-  set +a
-else
-  if [[ -f "$ROOT_DIR/.env.testnet.example" ]]; then
-    info "No $ENV_FILE found — copying from .env.testnet.example"
-    cp "$ROOT_DIR/.env.testnet.example" "$ENV_FILE"
-    set -a
-    # shellcheck source=/dev/null
-    source "$ENV_FILE"
-    set +a
-  elif [[ -f "$ROOT_DIR/.env.example" ]]; then
-    info "No $ENV_FILE found — copying from .env.example"
-    cp "$ROOT_DIR/.env.example" "$ENV_FILE"
-    set -a
-    # shellcheck source=/dev/null
-    source "$ENV_FILE"
-    set +a
-  else
-    fail ".env.example not found. See README for setup instructions."
-  fi
-fi
-
-# Helper: persist a key=value pair into the env file.
-persist() {
-  local key="$1" value="$2"
-  if grep -q "^${key}=" "$ENV_FILE" 2>/dev/null; then
-    # Replace existing line in-place (portable sed)
-    sed -i "s|^${key}=.*|${key}=${value}|" "$ENV_FILE"
-  else
-    printf '%s=%s\n' "$key" "$value" >> "$ENV_FILE"
-  fi
-  export "$key=$value"
+class VerifyError extends Error {
+  constructor(public reason: VerifyFailure, detail: string) { super(detail) }
 }
 
-# ---- Check prerequisites -------------------------------------------
-command -v stellar >/dev/null 2>&1 || fail "stellar-cli not found. Install: cargo install stellar-cli --locked"
-command -v cargo   >/dev/null 2>&1 || fail "cargo not found. Install Rust: https://rustup.rs"
-
-IDENTITY="${STELLAR_IDENTITY:-deployer}"
-NETWORK="${STELLAR_NETWORK:-testnet}"
-
-# ---- Ensure identity exists and is funded ---------------------------
-if stellar keys address "$IDENTITY" >/dev/null 2>&1; then
-  ok "Identity '$IDENTITY' already exists"
-else
-  info "Creating identity '$IDENTITY' on $NETWORK ..."
-  stellar keys generate --global "$IDENTITY" --network "$NETWORK"
-  ok "Identity '$IDENTITY' created"
-fi
-
-DEPLOYER_ADDR="$(stellar keys address "$IDENTITY")"
-info "Deployer address: $DEPLOYER_ADDR"
-
-# Fund via friendbot (testnet only). Ignore errors if already funded.
-if [[ "$NETWORK" == "testnet" ]]; then
-  info "Funding identity via friendbot ..."
-  stellar keys fund "$IDENTITY" --network "$NETWORK" 2>/dev/null || true
-  ok "Identity funded (or was already funded)"
-fi
-
-# ---- Build WASM contracts -------------------------------------------
-WASM_DIR="$ROOT_DIR/target/wasm32v1-none/release"
-
-# Ensure the target is installed so the build doesn't fail with a cryptic error
-if ! rustup target list --installed | grep -q 'wasm32v1-none'; then
-  info "Installing wasm32v1-none target..."
-  rustup target add wasm32v1-none
-fi
-
-info "Building WASM contracts (release) ..."
-cargo build --release --target wasm32v1-none --manifest-path "$ROOT_DIR/Cargo.toml" --workspace
-ok "WASM build complete"
-
-# Verify expected artefacts exist
-for wasm in sorogov_token_votes sorogov_timelock sorogov_governor sorogov_treasury sorogov_governor_factory sorogov_liquidity sorogov_signal_anchor sorogov_guardian_council sorogov_treasury_streams sorogov_voting_rewards; do
-  [[ -f "$WASM_DIR/${wasm}.wasm" ]] || fail "Expected WASM not found: $WASM_DIR/${wasm}.wasm"
-done
-
-# ---- Optimise WASM binaries -----------------------------------------
-command -v wasm-opt >/dev/null 2>&1 || fail "wasm-opt not found. Install: npm i -g binaryen"
-for wasm in "$WASM_DIR"/*.wasm; do
-  wasm-opt -Oz "$wasm" -o "$wasm"
-  ok "Optimized $(basename "$wasm")"
-done
-
-# ---- Deploy helper --------------------------------------------------
-# deploy_contract <WASM_FILE> <ENV_KEY>
-#   Deploys a contract and persists its address under ENV_KEY.
-#   Skips if ENV_KEY already holds a non-empty value.
-deploy_contract() {
-  local wasm_file="$1" env_key="$2"
-  local current_value="${!env_key:-}"
-
-  if [[ -n "$current_value" ]]; then
-    warn "$env_key already set ($current_value) — skipping deploy"
-    return 0
-  fi
-
-  info "Deploying $(basename "$wasm_file") ..."
-  local addr
-  addr="$(stellar contract deploy \
-    --wasm "$wasm_file" \
-    --source "$IDENTITY" \
-    --network "$NETWORK")"
-
-  [[ -n "$addr" ]] || fail "Deploy returned empty address for $wasm_file"
-
-  persist "$env_key" "$addr"
-  ok "$env_key = $addr"
+const HASHERS: Record<number, { digest(b: Uint8Array): Promise<{ digest: Uint8Array }> | { digest: Uint8Array } }> = {
+  [sha256.code]: sha256,
 }
 
-# ---- invoke helper --------------------------------------------------
-invoke_checked() {
-  local contract_name="$1"
-  shift
-  local output
-  local stderr_file
-
-  stderr_file=$(mktemp)
-  trap "rm -f '$stderr_file'" RETURN
-
-  output=$(stellar contract invoke \
-    --id "$1" \
-    --source "$IDENTITY" \
-    --network "$NETWORK" \
-    -- "$@" 2>"$stderr_file") || {
-    local stderr
-    stderr=$(cat "$stderr_file")
-
-    if echo "$stderr" | grep -q "AlreadyInitialized"; then
-      warn "$contract_name already initialized"
-      return 0
-    fi
-
-    fail "$contract_name invoke failed: $stderr"
+async function verifyBlock(cid: CID, bytes: Uint8Array): Promise<void> {
+  if (cid.multihash.code === 0x00) { // identity CID: bytes are the CID itself
+    if (!equals(cid.multihash.digest, bytes)) throw new VerifyError('hash_mismatch', `identity ${cid}`)
+    return
   }
-
-  echo "$output"
+  const hasher = HASHERS[cid.multihash.code]
+  if (!hasher) throw new VerifyError('unsupported_hash', `multihash 0x${cid.multihash.code.toString(16)} for ${cid}`)
+  const { digest } = await hasher.digest(bytes)
+  if (!equals(digest, cid.multihash.digest)) {
+    throw new VerifyError('hash_mismatch', `block ${cid} content does not match its CID`)
+  }
 }
 
-invoke() {
-  stellar contract invoke \
-    --id "$1" \
-    --source "$IDENTITY" \
-    --network "$NETWORK" \
-    -- "$@"
+function linksOf(cid: CID, bytes: Uint8Array): CID[] {
+  if (cid.code === raw.code) return []
+  if (cid.code === dagPb.code) return dagPb.decode(bytes).Links.map((l) => l.Hash)
+  throw new VerifyError('unsupported_codec', `codec 0x${cid.code.toString(16)} for ${cid}`)
 }
 
-# ====================================================================
-# Deploy contracts in dependency order
-# ====================================================================
+export async function verifyCarStream(
+  rootCid: CID,
+  car: AsyncIterable<Uint8Array>,
+  opts: { maxBytes?: number } = {},
+): Promise<VerifyResult> {
+  const maxBytes = opts.maxBytes ?? 256 * 1024 * 1024
+  try {
+    let reader: CarBlockIterator
+    try {
+      reader = await CarBlockIterator.fromIterable(car)
+    } catch (e) {
+      throw new VerifyError('invalid_car', String(e))
+    }
+    const roots = await reader.getRoots()
+    if (!roots.some((r) => r.equals(rootCid))) {
+      throw new VerifyError('invalid_car', `CAR roots do not include ${rootCid}`)
+    }
 
-# 1. Token-Votes
-deploy_contract "$WASM_DIR/sorogov_token_votes.wasm" "TOKEN_VOTES_ADDRESS"
+    const graph = new Map<string, CID[]>()
+    let total = 0
+    for await (const { cid, bytes } of reader) {
+      total += bytes.length
+      if (total > maxBytes) throw new VerifyError('too_large', `exceeded ${maxBytes} bytes`)
+      await verifyBlock(cid, bytes)            // 1. every block matches its own CID
+      graph.set(cid.toString(), linksOf(cid, bytes))
+    }
 
-# 2. Timelock (needs governor address — use a placeholder, then update)
-deploy_contract "$WASM_DIR/sorogov_timelock.wasm" "TIMELOCK_ADDRESS"
+    // 2. every block reachable from the root must be present
+    const visited = new Set<string>()
+    const stack: CID[] = [rootCid]
+    while (stack.length) {
+      const c = stack.pop()!
+      const k = c.toString()
+      if (visited.has(k) || c.multihash.code === 0x00) continue
+      visited.add(k)
+      const links = graph.get(k)
+      if (!links) throw new VerifyError('missing_blocks', `block ${k} not returned`)
+      stack.push(...links)
+    }
+    return { ok: true, blocks: graph.size, bytes: total }
+  } catch (e) {
+    if (e instanceof VerifyError) return { ok: false, reason: e.reason, detail: e.message }
+    return { ok: false, reason: 'fetch_failed', detail: String(e) }
+  }
+}
 
-# 3. Governor
-deploy_contract "$WASM_DIR/sorogov_governor.wasm" "GOVERNOR_ADDRESS"
-
-# 4. Treasury
-deploy_contract "$WASM_DIR/sorogov_treasury.wasm" "TREASURY_ADDRESS"
-
-# 5. Factory
-deploy_contract "$WASM_DIR/sorogov_governor_factory.wasm" "FACTORY_ADDRESS"
-
-# 6. Liquidity
-deploy_contract "$WASM_DIR/sorogov_liquidity.wasm" "LIQUIDITY_ADDRESS"
-
-# 7. Signal-Anchor
-deploy_contract "$WASM_DIR/sorogov_signal_anchor.wasm" "SIGNAL_ANCHOR_CONTRACT_ID"
-
-# 8. Guardian-Council (special: deploy with constructor arg)
-if [[ -z "${GUARDIAN_COUNCIL_ADDRESS:-}" ]]; then
-  info "Deploying guardian-council with deployer constructor ..."
-  local guardian_council_addr
-  guardian_council_addr="$(stellar contract deploy \
-    --wasm "$WASM_DIR/sorogov_guardian_council.wasm" \
-    --source "$IDENTITY" \
-    --network "$NETWORK" \
-    -- --deployer "$DEPLOYER_ADDR")"
-  [[ -n "$guardian_council_addr" ]] || fail "Deploy returned empty address for guardian-council"
-  persist "GUARDIAN_COUNCIL_ADDRESS" "$guardian_council_addr"
-  ok "GUARDIAN_COUNCIL_ADDRESS = $guardian_council_addr"
-else
-  warn "GUARDIAN_COUNCIL_ADDRESS already set ($GUARDIAN_COUNCIL_ADDRESS) — skipping deploy"
-fi
-
-# 9. Treasury-Streams
-deploy_contract "$WASM_DIR/sorogov_treasury_streams.wasm" "TREASURY_STREAMS_ADDRESS"
-
-# 10. Voting-Rewards (initialized below, after the governor, with the governor as admin)
-deploy_contract "$WASM_DIR/sorogov_voting_rewards.wasm" "VOTING_REWARDS_ADDRESS"
-
-# ====================================================================
-# Initialize contracts (idempotent — each checks storage internally)
-# ====================================================================
-
-# Resolve token addresses. If no governance token is provided, use native XLM.
-NATIVE_TOKEN="${NATIVE_TOKEN_ADDRESS:-CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC}"
-SEP41_TOKEN="${SEP41_TOKEN_ADDRESS:-$NATIVE_TOKEN}"
-
-# -- Initialize token-votes ------------------------------------------
-info "Initializing token-votes ..."
-stellar contract invoke \
-  --id "$TOKEN_VOTES_ADDRESS" \
-  --source "$IDENTITY" \
-  --network "$NETWORK" \
-  -- initialize \
-  --admin "$DEPLOYER_ADDR" \
-  --token "$SEP41_TOKEN" \
-  2>/dev/null && ok "token-votes initialized" \
-  || warn "token-votes already initialized (or init failed — check manually)"
-
-# -- Initialize timelock (use governor address or deployer as placeholder) -
-TIMELOCK_GOVERNOR="${GOVERNOR_ADDRESS:-$DEPLOYER_ADDR}"
-TIMELOCK_DELAY="${TIMELOCK_MIN_DELAY:-3600}"
-TIMELOCK_WINDOW="${TIMELOCK_EXECUTION_WINDOW:-86400}"
-
-info "Initializing timelock ..."
-stellar contract invoke \
-  --id "$TIMELOCK_ADDRESS" \
-  --source "$IDENTITY" \
-  --network "$NETWORK" \
-  -- initialize \
-  --admin "$DEPLOYER_ADDR" \
-  --governor "$TIMELOCK_GOVERNOR" \
-  --min_delay "$TIMELOCK_DELAY" \
-  --execution_window "$TIMELOCK_WINDOW" \
-  2>/dev/null && ok "timelock initialized" \
-  || warn "timelock already initialized (or init failed — check manually)"
-
-# Persist timelock parameters
-persist "TIMELOCK_MIN_DELAY" "$TIMELOCK_DELAY"
-persist "TIMELOCK_EXECUTION_WINDOW" "$TIMELOCK_WINDOW"
-
-# -- Initialize governor ----------------------------------------------
-DELAY="${VOTING_DELAY:-60}"
-PERIOD="${VOTING_PERIOD:-17280}"
-QUORUM="${QUORUM_NUMERATOR:-4}"
-THRESHOLD="${PROPOSAL_THRESHOLD:-100000000}"
-PROPOSAL_GRACE="${PROPOSAL_GRACE_PERIOD:-120960}"
-GUARDIAN="${GUARDIAN_ADDRESS:-$DEPLOYER_ADDR}"
-VOTE_TYPE="${VOTE_TYPE:-Extended}"
-
-info "Initializing governor ..."
-stellar contract invoke \
-  --id "$GOVERNOR_ADDRESS" \
-  --source "$IDENTITY" \
-  --network "$NETWORK" \
-  -- initialize \
-  --admin "$DEPLOYER_ADDR" \
-  --votes_token "$TOKEN_VOTES_ADDRESS" \
-  --timelock "$TIMELOCK_ADDRESS" \
-  --voting_delay "$DELAY" \
-  --voting_period "$PERIOD" \
-  --quorum_numerator "$QUORUM" \
-  --proposal_threshold "$THRESHOLD" \
-  --proposal_grace_period "$PROPOSAL_GRACE" \
-  --guardian "$GUARDIAN" \
-  --vote_type "$VOTE_TYPE" \
-  2>/dev/null && ok "governor initialized" \
-  || warn "governor already initialized (or init failed — check manually)"
-
-# Persist proposal grace period
-persist "PROPOSAL_GRACE_PERIOD" "$PROPOSAL_GRACE"
-
-# -- Initialize treasury -----------------------------------------------
-TREASURY_THRESH="${TREASURY_THRESHOLD:-1}"
-
-info "Initializing treasury ..."
-stellar contract invoke \
-  --id "$TREASURY_ADDRESS" \
-  --source "$IDENTITY" \
-  --network "$NETWORK" \
-  -- initialize \
-  --admin "$DEPLOYER_ADDR" \
-  --owners "[\"$DEPLOYER_ADDR\"]" \
-  --threshold "$TREASURY_THRESH" \
-  --governor "$GOVERNOR_ADDRESS" \
-  2>/dev/null && ok "treasury initialized" \
-  || warn "treasury already initialized (or init failed — check manually)"
-
-# -- Initialize factory ------------------------------------------------
-info "Initializing factory ..."
-
-# Install each WASM and capture its hash for the factory.
-GOVERNOR_HASH="$(stellar contract install \
-  --wasm "$WASM_DIR/sorogov_governor.wasm" \
-  --source "$IDENTITY" \
-  --network "$NETWORK")"
-
-TIMELOCK_HASH="$(stellar contract install \
-  --wasm "$WASM_DIR/sorogov_timelock.wasm" \
-  --source "$IDENTITY" \
-  --network "$NETWORK")"
-
-TOKEN_VOTES_HASH="$(stellar contract install \
-  --wasm "$WASM_DIR/sorogov_token_votes.wasm" \
-  --source "$IDENTITY" \
-  --network "$NETWORK")"
-
-stellar contract invoke \
-  --id "$FACTORY_ADDRESS" \
-  --source "$IDENTITY" \
-  --network "$NETWORK" \
-  -- initialize \
-  --admin "$DEPLOYER_ADDR" \
-  --governor_wasm "$GOVERNOR_HASH" \
-  --timelock_wasm "$TIMELOCK_HASH" \
-  --token_votes_wasm "$TOKEN_VOTES_HASH" \
-  2>/dev/null && ok "factory initialized" \
-  || warn "factory already initialized (or init failed — check manually)"
-
-info "Configuring factory native token preflight ..."
-stellar contract invoke \
-  --id "$FACTORY_ADDRESS" \
-  --source "$IDENTITY" \
-  --network "$NETWORK" \
-  -- set_native_token \
-  --admin "$DEPLOYER_ADDR" \
-  --native_token "$NATIVE_TOKEN" \
-  2>/dev/null && ok "factory native token configured" \
-  || warn "factory native token already configured (or update failed — check manually)"
-
-# -- Initialize signal-anchor -----------------------------------------
-info "Initializing signal-anchor ..."
-stellar contract invoke \
-  --id "$SIGNAL_ANCHOR_CONTRACT_ID" \
-  --source "$IDENTITY" \
-  --network "$NETWORK" \
-  -- initialize \
-  --admin "$DEPLOYER_ADDR" \
-  2>/dev/null && ok "signal-anchor initialized" \
-  || warn "signal-anchor already initialized (or init failed — check manually)"
-
-# -- Initialize voting-rewards ----------------------------------------
-# The admin must end up as the governor's address so that publishing an epoch
-# root is a governance-executed action. initialize() calls admin.require_auth(),
-# which a contract address cannot satisfy from a CLI invocation, so initialize
-# with the deployer and then hand the admin role to the governor via set_admin.
-# This step therefore runs after the governor has been deployed.
-VOTING_REWARDS_EPOCH_DURATION="${VOTING_REWARDS_EPOCH_DURATION:-17280}"
-VOTING_REWARDS_TOKEN="${VOTING_REWARDS_TOKEN:-$SEP41_TOKEN}"
-
-info "Initializing voting-rewards ..."
-stellar contract invoke \
-  --id "$VOTING_REWARDS_ADDRESS" \
-  --source "$IDENTITY" \
-  --network "$NETWORK" \
-  -- initialize \
-  --admin "$DEPLOYER_ADDR" \
-  --reward_token "$VOTING_REWARDS_TOKEN" \
-  --epoch_duration_ledgers "$VOTING_REWARDS_EPOCH_DURATION" \
-  2>/dev/null && ok "voting-rewards initialized" \
-  || warn "voting-rewards already initialized (or init failed — check manually)"
-
-info "Proposing voting-rewards admin transfer to governor ..."
-stellar contract invoke \
-  --id "$VOTING_REWARDS_ADDRESS" \
-  --source "$IDENTITY" \
-  --network "$NETWORK" \
-  -- propose_admin \
-  --admin "$DEPLOYER_ADDR" \
-  --new_admin "$GOVERNOR_ADDRESS" \
-  2>/dev/null && ok "voting-rewards admin transfer proposed — requires governance proposal to call accept_admin" \
-  || warn "voting-rewards admin transfer already proposed or failed — run verify-deployment.sh"
-
-# Persist voting-rewards parameters
-persist "VOTING_REWARDS_EPOCH_DURATION" "$VOTING_REWARDS_EPOCH_DURATION"
-persist "VOTING_REWARDS_TOKEN" "$VOTING_REWARDS_TOKEN"
-
-# -- Initialize guardian-council ----------------------------------------
-info "Initializing guardian-council ..."
-stellar contract invoke \
-  --id "$GUARDIAN_COUNCIL_ADDRESS" \
-  --source "$IDENTITY" \
-  --network "$NETWORK" \
-  -- initialize \
-  --admin "$DEPLOYER_ADDR" \
-  2>/dev/null && ok "guardian-council initialized" \
-  || warn "guardian-council already initialized (or init failed — check manually)"
-
-# -- Initialize treasury-streams ----------------------------------------
-info "Initializing treasury-streams ..."
-stellar contract invoke \
-  --id "$TREASURY_STREAMS_ADDRESS" \
-  --source "$IDENTITY" \
-  --network "$NETWORK" \
-  -- initialize \
-  --admin "$TREASURY_ADDRESS" \
-  --governor "$GOVERNOR_ADDRESS" \
-  2>/dev/null && ok "treasury-streams initialized" \
-  || warn "treasury-streams already initialized (or init failed — check manually)"
-
-# ====================================================================
-# Summary
-# ====================================================================
-printf '\n'
-info "============================================================"
-info "  NebGov testnet deployment complete"
-info "============================================================"
-info "  Deployer ............. $DEPLOYER_ADDR"
-info "  Token-Votes .......... $TOKEN_VOTES_ADDRESS"
-info "  Native Token ......... $NATIVE_TOKEN"
-info "  Timelock ............. $TIMELOCK_ADDRESS"
-info "  Timelock Min Delay ... $TIMELOCK_DELAY seconds"
-info "  Timelock Exec Window . $TIMELOCK_WINDOW seconds"
-info "  Governor ............. $GOVERNOR_ADDRESS"
-info "  Treasury ............. $TREASURY_ADDRESS"
-info "  Factory .............. $FACTORY_ADDRESS"
-info "  Liquidity ............ $LIQUIDITY_ADDRESS"
-info "  Signal-Anchor ........ $SIGNAL_ANCHOR_CONTRACT_ID"
-info "  Guardian-Council ..... $GUARDIAN_COUNCIL_ADDRESS"
-info "  Treasury-Streams ..... $TREASURY_STREAMS_ADDRESS"
-info "  Voting-Rewards ....... $VOTING_REWARDS_ADDRESS"
-info "  Voting-Rewards Epoch . $VOTING_REWARDS_EPOCH_DURATION ledgers"
-info "  Proposal Grace ....... $PROPOSAL_GRACE_PERIOD ledgers"
-info "  Env file ............. $ENV_FILE"
-info "============================================================"
-printf '\n'
-ok "Done. Run again to verify idempotency — already-deployed contracts will be skipped."
+export async function verifyPinnedCid(
+  cidStr: string,
+  opts: { gatewayUrl: string; timeoutMs?: number; maxBytes?: number; fetchImpl?: typeof fetch },
+): Promise<VerifyResult> {
+  const f = opts.fetchImpl ?? fetch
+  let cid: CID
+  try { cid = CID.parse(cidStr) } catch (e) {
+    return { ok: false, reason: 'invalid_car', detail: `bad CID ${cidStr}` }
+  }
+  try {
+    const res = await f(`${opts.gatewayUrl.replace(/\/$/, '')}/ipfs/${cid}?format=car&dag-scope=all`, {
+      headers: { Accept: 'application/vnd.ipld.car' },
+      signal: AbortSignal.timeout(opts.timeoutMs ?? 30_000),
+    })
+    if (!res.ok || !res.body) return { ok: false, reason: 'fetch_failed', detail: `HTTP ${res.status}` }
+    return await verifyCarStream(cid, res.body as unknown as AsyncIterable<Uint8Array>, { maxBytes: opts.maxBytes })
+  } catch (e) {
+    return { ok: false, reason: 'fetch_failed', detail: String(e) }
+  }
+}
