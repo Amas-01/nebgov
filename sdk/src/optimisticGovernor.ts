@@ -142,6 +142,33 @@ export class OptimisticGovernorClient {
     )).hash;
   }
 
+  /**
+   * Admin-only: return an objected proposal's locked bond to its proposer.
+   * Callable once the proposal is `Objected`, or `Cancelled` after being objected.
+   */
+  async releaseBond(admin: Keypair, proposalId: number): Promise<string> {
+    return (await this.submit(
+      admin,
+      "release_bond",
+      nativeToScVal(admin.publicKey(), { type: "address" }),
+      nativeToScVal(proposalId, { type: "u64" }),
+    )).hash;
+  }
+
+  /**
+   * Admin-only: send an objected proposal's locked bond to `recipient`
+   * instead of the proposer.
+   */
+  async slashBond(admin: Keypair, proposalId: number, recipient: string): Promise<string> {
+    return (await this.submit(
+      admin,
+      "slash_bond",
+      nativeToScVal(admin.publicKey(), { type: "address" }),
+      nativeToScVal(proposalId, { type: "u64" }),
+      nativeToScVal(recipient, { type: "address" }),
+    )).hash;
+  }
+
   /** Indexer-backed listing, optionally filtered by lifecycle state. */
   async listProposals(status?: OptimisticProposalState): Promise<OptimisticProposal[]> {
     if (!this.config.indexerUrl) throw new Error("indexerUrl is required");
@@ -308,6 +335,40 @@ export class OptimisticGovernorClient {
       "cancel",
       nativeToScVal(callerPublicKey, { type: "address" }),
       nativeToScVal(proposalId, { type: "u64" }),
+    );
+    return hash;
+  }
+
+  /** Wallet-signing variant of {@link releaseBond}. */
+  async releaseBondWithSign(
+    adminPublicKey: string,
+    proposalId: number,
+    signUnsignedXdr: (xdr: string) => Promise<string>,
+  ): Promise<string> {
+    const { hash } = await this.submitWithSign(
+      adminPublicKey,
+      signUnsignedXdr,
+      "release_bond",
+      nativeToScVal(adminPublicKey, { type: "address" }),
+      nativeToScVal(proposalId, { type: "u64" }),
+    );
+    return hash;
+  }
+
+  /** Wallet-signing variant of {@link slashBond}. */
+  async slashBondWithSign(
+    adminPublicKey: string,
+    proposalId: number,
+    recipient: string,
+    signUnsignedXdr: (xdr: string) => Promise<string>,
+  ): Promise<string> {
+    const { hash } = await this.submitWithSign(
+      adminPublicKey,
+      signUnsignedXdr,
+      "slash_bond",
+      nativeToScVal(adminPublicKey, { type: "address" }),
+      nativeToScVal(proposalId, { type: "u64" }),
+      nativeToScVal(recipient, { type: "address" }),
     );
     return hash;
   }

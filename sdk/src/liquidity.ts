@@ -254,6 +254,75 @@ export class LiquidityClient {
     );
   }
 
+  // ── Calldata encoders (governor-executed calls) ────────────────────────────
+  // `create_pool`, `initialize_pool` and `update_pool_fee` are gated to the
+  // configured governor on-chain, so they run as governance-executed actions.
+  // These helpers package each call as `{ target, fnName, calldata }` for a
+  // proposal's targets/fnNames/calldatas, following
+  // `VoteEscrowClient.encodeUpdateEscrowConfigCalldata`.
+
+  /** Encode a governor-gated `create_pool` call as proposal calldata. */
+  encodeCreatePoolCalldata(
+    caller: string,
+    outcomeA: number,
+    outcomeB: number,
+    tokenA: string,
+    tokenB: string,
+  ): { target: string; fnName: string; calldata: Buffer } {
+    const args = xdr.ScVal.scvVec([
+      nativeToScVal(caller, { type: "address" }),
+      nativeToScVal(outcomeA, { type: "u32" }),
+      nativeToScVal(outcomeB, { type: "u32" }),
+      nativeToScVal(tokenA, { type: "address" }),
+      nativeToScVal(tokenB, { type: "address" }),
+    ]);
+    return {
+      target: this.config.liquidityAddress,
+      fnName: "create_pool",
+      calldata: Buffer.from(args.toXDR("base64"), "base64"),
+    };
+  }
+
+  /** Encode a governor-gated `initialize_pool` call as proposal calldata. */
+  encodeInitializePoolCalldata(
+    caller: string,
+    outcomeA: number,
+    outcomeB: number,
+    feeBps: number,
+  ): { target: string; fnName: string; calldata: Buffer } {
+    const args = xdr.ScVal.scvVec([
+      nativeToScVal(caller, { type: "address" }),
+      nativeToScVal(outcomeA, { type: "u32" }),
+      nativeToScVal(outcomeB, { type: "u32" }),
+      nativeToScVal(feeBps, { type: "u32" }),
+    ]);
+    return {
+      target: this.config.liquidityAddress,
+      fnName: "initialize_pool",
+      calldata: Buffer.from(args.toXDR("base64"), "base64"),
+    };
+  }
+
+  /** Encode a governor-gated `update_pool_fee` call as proposal calldata. */
+  encodeUpdatePoolFeeCalldata(
+    caller: string,
+    outcomeA: number,
+    outcomeB: number,
+    feeBps: number,
+  ): { target: string; fnName: string; calldata: Buffer } {
+    const args = xdr.ScVal.scvVec([
+      nativeToScVal(caller, { type: "address" }),
+      nativeToScVal(outcomeA, { type: "u32" }),
+      nativeToScVal(outcomeB, { type: "u32" }),
+      nativeToScVal(feeBps, { type: "u32" }),
+    ]);
+    return {
+      target: this.config.liquidityAddress,
+      fnName: "update_pool_fee",
+      calldata: Buffer.from(args.toXDR("base64"), "base64"),
+    };
+  }
+
   /** Simulate a read-only contract call and return the decoded result. */
   private async readNative(method: string, args: xdr.ScVal[]): Promise<unknown> {
     return this.retry(async () => {

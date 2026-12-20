@@ -1,12 +1,6 @@
-import { StrKey } from "@stellar/stellar-sdk";
-import {
-  TreasuryStrategiesClient,
-  encodeTreasuryStrategiesRegisterArgs,
-  encodeTreasuryStrategiesUpdateArgs,
-  encodeTreasuryStrategiesReactivateArgs,
-  encodeTreasuryStrategiesDeactivateArgs,
-} from "../treasuryStrategies";
-import { scValToNative } from "@stellar/stellar-sdk";
+import { Keypair, StrKey } from "@stellar/stellar-sdk";
+import { TreasuryStrategiesClient } from "../treasuryStrategies";
+import { decodeCalldata } from "../utils";
 import {
   TreasuryStrategiesError,
   TreasuryStrategiesErrorCode,
@@ -127,6 +121,48 @@ describe("TreasuryStrategiesClient", () => {
       ],
       pagination: { limit: 25, offset: 50, hasMore: true },
     });
+  });
+
+  it("encodeRegisterStrategyCalldata round-trips through decodeCalldata", () => {
+    const client = new TreasuryStrategiesClient(baseConfig);
+    const admin = Keypair.random().publicKey();
+    const adapter = StrKey.encodeContract(Buffer.alloc(32, 2));
+    const token = StrKey.encodeContract(Buffer.alloc(32, 3));
+
+    const encoded = client.encodeRegisterStrategyCalldata(admin, adapter, token, 2500, 100);
+
+    expect(encoded.target).toBe(contractAddress);
+    expect(encoded.fnName).toBe("register_strategy");
+    expect(decodeCalldata(encoded.calldata)).toEqual([
+      admin,
+      adapter,
+      token,
+      2500,
+      100,
+    ]);
+  });
+
+  it("encodeDeactivateStrategyCalldata round-trips through decodeCalldata", () => {
+    const client = new TreasuryStrategiesClient(baseConfig);
+    const admin = Keypair.random().publicKey();
+
+    const encoded = client.encodeDeactivateStrategyCalldata(admin, 7);
+
+    expect(encoded.target).toBe(contractAddress);
+    expect(encoded.fnName).toBe("deactivate_strategy");
+    expect(decodeCalldata(encoded.calldata)).toEqual([admin, 7n]);
+  });
+
+  it("encodeDepositCalldata round-trips through decodeCalldata", () => {
+    const client = new TreasuryStrategiesClient(baseConfig);
+    const treasury = StrKey.encodeContract(Buffer.alloc(32, 4));
+    const token = StrKey.encodeContract(Buffer.alloc(32, 5));
+
+    const encoded = client.encodeDepositCalldata(treasury, token, 12345n);
+
+    expect(encoded.target).toBe(contractAddress);
+    expect(encoded.fnName).toBe("deposit");
+    expect(decodeCalldata(encoded.calldata)).toEqual([treasury, token, 12345n]);
   });
 
   it("throws a typed error when indexer-backed methods lack indexerUrl", async () => {

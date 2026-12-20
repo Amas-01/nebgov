@@ -314,6 +314,29 @@ describe("OptimisticGovernorClient", () => {
       expect(realScValToNative(args[1])).toBe(240);
       expect(realScValToNative(args[2])).toBe(750);
     });
+
+    it("releaseBond sends release_bond(admin, proposal_id)", async () => {
+      const hash = await client.releaseBond(signer, 3);
+
+      expect(hash).toBe(HASH);
+      const { fn, args } = lastSentInvocation();
+      expect(fn).toBe("release_bond");
+      expect(args.map((a) => a.switch().name)).toEqual(["scvAddress", "scvU64"]);
+      expect(realScValToNative(args[0])).toBe(signer.publicKey());
+      expect(realScValToNative(args[1])).toBe(3n);
+    });
+
+    it("slashBond sends slash_bond(admin, proposal_id, recipient)", async () => {
+      const hash = await client.slashBond(signer, 3, SIM_ACCOUNT);
+
+      expect(hash).toBe(HASH);
+      const { fn, args } = lastSentInvocation();
+      expect(fn).toBe("slash_bond");
+      expect(args.map((a) => a.switch().name)).toEqual(["scvAddress", "scvU64", "scvAddress"]);
+      expect(realScValToNative(args[0])).toBe(signer.publicKey());
+      expect(realScValToNative(args[1])).toBe(3n);
+      expect(realScValToNative(args[2])).toBe(SIM_ACCOUNT);
+    });
   });
 
   describe("wallet-signing variants", () => {
@@ -354,6 +377,16 @@ describe("OptimisticGovernorClient", () => {
 
       expect(id).toBe(9);
       expect(lastSentInvocation().fn).toBe("propose");
+    });
+
+    it("releaseBondWithSign and slashBondWithSign target the matching entrypoints", async () => {
+      await client.releaseBondWithSign(signer.publicKey(), 3, signUnsignedXdr);
+      expect(lastSentInvocation().fn).toBe("release_bond");
+
+      await client.slashBondWithSign(signer.publicKey(), 3, SIM_ACCOUNT, signUnsignedXdr);
+      const { fn, args } = lastSentInvocation();
+      expect(fn).toBe("slash_bond");
+      expect(realScValToNative(args[2])).toBe(SIM_ACCOUNT);
     });
 
     it("cancelWithSign and executeWithSign target the matching entrypoints", async () => {

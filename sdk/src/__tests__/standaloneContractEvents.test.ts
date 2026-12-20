@@ -11,6 +11,13 @@ import {
   parseRecurringStreamExecutedEvent,
   parseRecurringStreamPausedEvent,
   parseRecurringStreamCancelledEvent,
+  parseConvictionProposalCreatedEvent,
+  parseConvictionStakeUpdatedEvent,
+  parseConvictionUpdatedEvent,
+  parseConvictionProposalExecutedEvent,
+  parseConvictionProposalCancelledEvent,
+  parseConvictionConfigUpdatedEvent,
+  parseConvictionAdminChangedEvent,
   type SorobanEvent,
 } from "../events";
 
@@ -64,6 +71,38 @@ describe("standalone governance and treasury event parsers", () => {
     expect(parseRecurringStreamCancelledEvent(event(["StrmCancel", "3"], {
       stream_id: 3n, total_streamed: 15n,
     }))).toEqual({ streamId: 3n, totalStreamed: 15n });
+  });
+
+  it("decodes conviction voting proposal, stake and conviction events", () => {
+    expect(parseConvictionProposalCreatedEvent(event(["ProposalCreated", "7"], ["GPROPOSER", "GTARGET", 500n]))).toEqual({
+      proposalId: 7n, proposer: "GPROPOSER", target: "GTARGET", requestedAmount: 500n,
+    });
+    expect(parseConvictionStakeUpdatedEvent(event(["StakeUpdated", "7"], ["GSTAKER", 250n]))).toEqual({
+      proposalId: 7n, staker: "GSTAKER", amount: 250n,
+    });
+    expect(parseConvictionUpdatedEvent(event(["ConvictionUpdated", "7"], 999n))).toEqual({
+      proposalId: 7n, conviction: 999n,
+    });
+    expect(parseConvictionProposalExecutedEvent(event(["ProposalExecuted", "7"], []))).toEqual({ proposalId: 7n });
+    // The contract publishes a bare Address for the caller, not a tuple.
+    expect(parseConvictionProposalCancelledEvent(event(["ProposalCancelled", "7"], "GCALLER"))).toEqual({
+      proposalId: 7n, caller: "GCALLER",
+    });
+    expect(parseConvictionConfigUpdatedEvent(event(["ConfigUpdated"], ["GADMIN", 100, 500, 1000n, 200]))).toEqual({
+      admin: "GADMIN", decayBps: 100, maxRatioBps: 500, minThresholdConviction: 1000n, weightBps: 200,
+    });
+    expect(parseConvictionAdminChangedEvent(event(["AdminChanged"], ["GOLD", "GNEW"]))).toEqual({
+      oldAdmin: "GOLD", newAdmin: "GNEW",
+    });
+  });
+
+  it("rejects malformed conviction voting payloads", () => {
+    expect(parseConvictionProposalCreatedEvent(event(["ProposalCreated", "7"], ["GPROPOSER", 100]))).toBeNull();
+    expect(parseConvictionStakeUpdatedEvent(event(["StakeUpdated", "7"], ["GSTAKER", "bad"]))).toBeNull();
+    expect(parseConvictionUpdatedEvent(event(["ConvictionUpdated", "7"], "not-a-number"))).toBeNull();
+    expect(parseConvictionProposalCancelledEvent(event(["ProposalCancelled", "7"], 42))).toBeNull();
+    expect(parseConvictionConfigUpdatedEvent(event(["ConfigUpdated"], ["GADMIN", 100, 500, 1000]))).toBeNull();
+    expect(parseConvictionAdminChangedEvent(event(["AdminChanged"], ["GOLD"]))).toBeNull();
   });
 
   it("rejects unrelated topics and malformed payloads", () => {

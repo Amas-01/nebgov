@@ -403,6 +403,70 @@ export class TreasuryStrategiesClient {
     return hash;
   }
 
+  // ── Calldata encoders (governance / treasury-multisig executed calls) ──────
+  // `register_strategy`, `deactivate_strategy` and `deposit` are gated to the
+  // admin/treasury *addresses* on-chain — in production those are contracts
+  // (the governor or treasury multisig), so they run as governance-executed
+  // actions. These helpers package each call as `{ target, fnName, calldata }`
+  // for a proposal's targets/fnNames/calldatas, following
+  // `VoteEscrowClient.encodeUpdateEscrowConfigCalldata`.
+
+  /** Encode a `register_strategy` call as governance proposal calldata. */
+  encodeRegisterStrategyCalldata(
+    adminAddress: string,
+    adapter: string,
+    token: string,
+    maxAllocationBps: number,
+    withdrawalCooldownLedgers: number,
+  ): { target: string; fnName: string; calldata: Buffer } {
+    const args = xdr.ScVal.scvVec([
+      nativeToScVal(adminAddress, { type: "address" }),
+      nativeToScVal(adapter, { type: "address" }),
+      nativeToScVal(token, { type: "address" }),
+      nativeToScVal(maxAllocationBps, { type: "u32" }),
+      nativeToScVal(withdrawalCooldownLedgers, { type: "u32" }),
+    ]);
+    return {
+      target: this.config.treasuryStrategiesAddress!,
+      fnName: "register_strategy",
+      calldata: Buffer.from(args.toXDR("base64"), "base64"),
+    };
+  }
+
+  /** Encode a `deactivate_strategy` call as governance proposal calldata. */
+  encodeDeactivateStrategyCalldata(
+    adminAddress: string,
+    strategyId: number,
+  ): { target: string; fnName: string; calldata: Buffer } {
+    const args = xdr.ScVal.scvVec([
+      nativeToScVal(adminAddress, { type: "address" }),
+      nativeToScVal(strategyId, { type: "u64" }),
+    ]);
+    return {
+      target: this.config.treasuryStrategiesAddress!,
+      fnName: "deactivate_strategy",
+      calldata: Buffer.from(args.toXDR("base64"), "base64"),
+    };
+  }
+
+  /** Encode a treasury-gated `deposit` call as governance proposal calldata. */
+  encodeDepositCalldata(
+    caller: string,
+    token: string,
+    amount: bigint,
+  ): { target: string; fnName: string; calldata: Buffer } {
+    const args = xdr.ScVal.scvVec([
+      nativeToScVal(caller, { type: "address" }),
+      nativeToScVal(token, { type: "address" }),
+      nativeToScVal(amount, { type: "i128" }),
+    ]);
+    return {
+      target: this.config.treasuryStrategiesAddress!,
+      fnName: "deposit",
+      calldata: Buffer.from(args.toXDR("base64"), "base64"),
+    };
+  }
+
   // ── Indexer-backed read methods ────────────────────────────────────────────
 
   /**

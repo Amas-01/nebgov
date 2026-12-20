@@ -5,6 +5,8 @@ var mockSimulateTransaction = jest.fn();
 
 import { LiquidityClient } from "../liquidity";
 import { TreasuryError } from "../errors";
+import { decodeCalldata } from "../utils";
+import { StrKey } from "@stellar/stellar-sdk";
 
 jest.mock("@stellar/stellar-sdk", () => {
   const actual = jest.requireActual("@stellar/stellar-sdk");
@@ -216,6 +218,45 @@ describe("LiquidityClient", () => {
       await expect(client.swapWithSign(validGAddr, 0, 1, 30n, 25n, sign)).rejects.toThrow(
         /swap transaction was rejected/,
       );
+    });
+  });
+
+  describe("calldata encoders", () => {
+    beforeEach(() => {
+      // Round-trip tests need the real ScVal converters; the module mock
+      // replaces them with jest.fn()s.
+      const actual = jest.requireActual("@stellar/stellar-sdk") as {
+        nativeToScVal: typeof import("@stellar/stellar-sdk").nativeToScVal;
+        scValToNative: typeof import("@stellar/stellar-sdk").scValToNative;
+      };
+      mockNativeToScVal.mockImplementation(actual.nativeToScVal);
+      mockScValToNative.mockImplementation(actual.scValToNative);
+    });
+
+    it("encodeCreatePoolCalldata round-trips through decodeCalldata", () => {
+      const tokenA = StrKey.encodeContract(Buffer.alloc(32, 11));
+      const tokenB = StrKey.encodeContract(Buffer.alloc(32, 12));
+      const encoded = client.encodeCreatePoolCalldata(validGAddr, 0, 1, tokenA, tokenB);
+
+      expect(encoded.target).toBe(validCAddr);
+      expect(encoded.fnName).toBe("create_pool");
+      expect(decodeCalldata(encoded.calldata)).toEqual([validGAddr, 0, 1, tokenA, tokenB]);
+    });
+
+    it("encodeInitializePoolCalldata round-trips through decodeCalldata", () => {
+      const encoded = client.encodeInitializePoolCalldata(validGAddr, 2, 3, 30);
+
+      expect(encoded.target).toBe(validCAddr);
+      expect(encoded.fnName).toBe("initialize_pool");
+      expect(decodeCalldata(encoded.calldata)).toEqual([validGAddr, 2, 3, 30]);
+    });
+
+    it("encodeUpdatePoolFeeCalldata round-trips through decodeCalldata", () => {
+      const encoded = client.encodeUpdatePoolFeeCalldata(validGAddr, 0, 1, 50);
+
+      expect(encoded.target).toBe(validCAddr);
+      expect(encoded.fnName).toBe("update_pool_fee");
+      expect(decodeCalldata(encoded.calldata)).toEqual([validGAddr, 0, 1, 50]);
     });
   });
 });
