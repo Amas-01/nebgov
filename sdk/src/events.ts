@@ -2571,3 +2571,512 @@ export function subscribeToRecurringStreamCompleted(
   }, opts);
 }
 
+// ── Guardian Council events (#1805) ─────────────────────────────────────────
+
+const GUARDIAN_COUNCIL_TOPICS = {
+  actionProposed: "ActionProposed",
+  actionApproved: "ActionApproved",
+  approvalRevoked: "ApprovalRevoked",
+  actionCancelled: "ActionCancelled",
+  actionExecuted: "ActionExecuted",
+  membershipRotated: "MembershipRotated",
+  thresholdUpdated: "ThresholdUpdated",
+  actionTtlUpdated: "ActionTtlUpdated",
+} as const;
+
+export interface ActionProposedEventData {
+  actionId: bigint;
+  proposer: string;
+  actionKind: string;
+}
+
+export function parseActionProposedEvent(event: SorobanEvent): ActionProposedEventData | null {
+  if (event.topic[0] !== GUARDIAN_COUNCIL_TOPICS.actionProposed || !Array.isArray(event.value) || event.value.length < 2) {
+    return null;
+  }
+  const actionId = toBigInt(event.value[0]);
+  if (actionId === null) return null;
+  return {
+    actionId,
+    proposer: String(event.topic[1] ?? ""),
+    actionKind: String(event.value[1] ?? ""),
+  };
+}
+
+export interface ActionApprovedEventData {
+  actionId: bigint;
+  member: string;
+  approvalsCount: number;
+}
+
+export function parseActionApprovedEvent(event: SorobanEvent): ActionApprovedEventData | null {
+  if (event.topic[0] !== GUARDIAN_COUNCIL_TOPICS.actionApproved || !Array.isArray(event.value) || event.value.length < 2) {
+    return null;
+  }
+  const actionId = toBigInt(event.value[0]);
+  const approvalsCount = toNumber(event.value[1]);
+  if (actionId === null || approvalsCount === null) return null;
+  return {
+    actionId,
+    member: String(event.topic[1] ?? ""),
+    approvalsCount,
+  };
+}
+
+export interface ApprovalRevokedEventData {
+  actionId: bigint;
+  member: string;
+}
+
+export function parseApprovalRevokedEvent(event: SorobanEvent): ApprovalRevokedEventData | null {
+  if (event.topic[0] !== GUARDIAN_COUNCIL_TOPICS.approvalRevoked) return null;
+  const actionId = toBigInt(event.value);
+  if (actionId === null) return null;
+  return {
+    actionId,
+    member: String(event.topic[1] ?? ""),
+  };
+}
+
+export interface ActionCancelledEventData {
+  actionId: bigint;
+  member: string;
+}
+
+export function parseActionCancelledEvent(event: SorobanEvent): ActionCancelledEventData | null {
+  if (event.topic[0] !== GUARDIAN_COUNCIL_TOPICS.actionCancelled) return null;
+  const actionId = toBigInt(event.value);
+  if (actionId === null) return null;
+  return {
+    actionId,
+    member: String(event.topic[1] ?? ""),
+  };
+}
+
+export interface ActionExecutedEventData {
+  actionId: bigint;
+}
+
+export function parseActionExecutedEvent(event: SorobanEvent): ActionExecutedEventData | null {
+  if (event.topic[0] !== GUARDIAN_COUNCIL_TOPICS.actionExecuted) return null;
+  const actionId = toBigInt(event.value);
+  if (actionId === null) return null;
+  return { actionId };
+}
+
+export interface MembershipRotatedEventData {
+  oldMember: string;
+  newMember: string;
+}
+
+export function parseMembershipRotatedEvent(event: SorobanEvent): MembershipRotatedEventData | null {
+  if (event.topic[0] !== GUARDIAN_COUNCIL_TOPICS.membershipRotated || !Array.isArray(event.value) || event.value.length < 2) {
+    return null;
+  }
+  return {
+    oldMember: String(event.value[0] ?? ""),
+    newMember: String(event.value[1] ?? ""),
+  };
+}
+
+export interface ThresholdUpdatedEventData {
+  oldThreshold: number;
+  newThreshold: number;
+}
+
+export function parseThresholdUpdatedEvent(event: SorobanEvent): ThresholdUpdatedEventData | null {
+  if (event.topic[0] !== GUARDIAN_COUNCIL_TOPICS.thresholdUpdated || !Array.isArray(event.value) || event.value.length < 2) {
+    return null;
+  }
+  const oldThreshold = toNumber(event.value[0]);
+  const newThreshold = toNumber(event.value[1]);
+  if (oldThreshold === null || newThreshold === null) return null;
+  return { oldThreshold, newThreshold };
+}
+
+export interface ActionTtlUpdatedEventData {
+  oldTtl: number;
+  newTtl: number;
+}
+
+export function parseActionTtlUpdatedEvent(event: SorobanEvent): ActionTtlUpdatedEventData | null {
+  if (event.topic[0] !== GUARDIAN_COUNCIL_TOPICS.actionTtlUpdated || !Array.isArray(event.value) || event.value.length < 2) {
+    return null;
+  }
+  const oldTtl = toNumber(event.value[0]);
+  const newTtl = toNumber(event.value[1]);
+  if (oldTtl === null || newTtl === null) return null;
+  return { oldTtl, newTtl };
+}
+
+export function subscribeToActionProposed(
+  guardianCouncilAddress: string,
+  callback: (event: SorobanEvent) => void,
+  opts: SubscriptionOptions
+): () => void {
+  return createTopicSubscription(guardianCouncilAddress, GUARDIAN_COUNCIL_TOPICS.actionProposed, callback, opts);
+}
+
+export function subscribeToActionApproved(
+  guardianCouncilAddress: string,
+  callback: (event: SorobanEvent) => void,
+  opts: SubscriptionOptions
+): () => void {
+  return createTopicSubscription(guardianCouncilAddress, GUARDIAN_COUNCIL_TOPICS.actionApproved, callback, opts);
+}
+
+export function subscribeToApprovalRevoked(
+  guardianCouncilAddress: string,
+  callback: (event: SorobanEvent) => void,
+  opts: SubscriptionOptions
+): () => void {
+  return createTopicSubscription(guardianCouncilAddress, GUARDIAN_COUNCIL_TOPICS.approvalRevoked, callback, opts);
+}
+
+export function subscribeToActionCancelled(
+  guardianCouncilAddress: string,
+  callback: (event: SorobanEvent) => void,
+  opts: SubscriptionOptions
+): () => void {
+  return createTopicSubscription(guardianCouncilAddress, GUARDIAN_COUNCIL_TOPICS.actionCancelled, callback, opts);
+}
+
+export function subscribeToActionExecuted(
+  guardianCouncilAddress: string,
+  callback: (event: SorobanEvent) => void,
+  opts: SubscriptionOptions
+): () => void {
+  return createTopicSubscription(guardianCouncilAddress, GUARDIAN_COUNCIL_TOPICS.actionExecuted, callback, opts);
+}
+
+export function subscribeToMembershipRotated(
+  guardianCouncilAddress: string,
+  callback: (event: SorobanEvent) => void,
+  opts: SubscriptionOptions
+): () => void {
+  return createTopicSubscription(guardianCouncilAddress, GUARDIAN_COUNCIL_TOPICS.membershipRotated, callback, opts);
+}
+
+export function subscribeToThresholdUpdated(
+  guardianCouncilAddress: string,
+  callback: (event: SorobanEvent) => void,
+  opts: SubscriptionOptions
+): () => void {
+  return createTopicSubscription(guardianCouncilAddress, GUARDIAN_COUNCIL_TOPICS.thresholdUpdated, callback, opts);
+}
+
+export function subscribeToActionTtlUpdated(
+  guardianCouncilAddress: string,
+  callback: (event: SorobanEvent) => void,
+  opts: SubscriptionOptions
+): () => void {
+  return createTopicSubscription(guardianCouncilAddress, GUARDIAN_COUNCIL_TOPICS.actionTtlUpdated, callback, opts);
+}
+
+// ── GovernorDeployed event (#1806) ──────────────────────────────────────────
+
+export interface GovernorDeployedEventData {
+  id: bigint;
+  governor: string;
+  timelock: string;
+  tokenVotes: string;
+  deployer: string;
+  timestamp: bigint;
+}
+
+export function parseGovernorDeployedEvent(event: SorobanEvent): GovernorDeployedEventData | null {
+  if (event.topic[0] !== "GovernorDeployed" || !isRecord(event.value)) return null;
+  const id = toBigInt(event.value.id);
+  const timestamp = toBigInt(event.value.timestamp);
+  if (id === null || timestamp === null) return null;
+  return {
+    id,
+    governor: String(event.value.governor ?? ""),
+    timelock: String(event.value.timelock ?? ""),
+    tokenVotes: String(event.value.token_votes ?? ""),
+    deployer: String(event.value.deployer ?? event.topic[1] ?? ""),
+    timestamp,
+  };
+}
+
+export function subscribeToGovernorDeployed(
+  factoryAddress: string,
+  callback: (event: SorobanEvent) => void,
+  opts: SubscriptionOptions
+): () => void {
+  return createTopicSubscription(factoryAddress, "GovernorDeployed", callback, opts);
+}
+
+// ── Split delegation and delegation registry events (#1807) ─────────────────
+
+const SPLIT_DELEGATION_TOPICS = {
+  splitDelegated: "SplitDelegated",
+  splitUndelegated: "SplitUndelegated",
+  delegationRegistered: "DelegationRegistered",
+  delegationRevoked: "DelegationRevoked",
+  delegationDepthLimitUpdated: "DelegationDepthLimitUpdated",
+} as const;
+
+export interface SplitDelegation {
+  delegatee: string;
+  bps: number;
+}
+
+export interface SplitDelegatedEventData {
+  delegator: string;
+  splits: SplitDelegation[];
+}
+
+export function parseSplitDelegatedEvent(event: SorobanEvent): SplitDelegatedEventData | null {
+  if (event.topic[0] !== SPLIT_DELEGATION_TOPICS.splitDelegated || !Array.isArray(event.value)) {
+    return null;
+  }
+  const splits: SplitDelegation[] = [];
+  for (const item of event.value) {
+    if (isRecord(item)) {
+      const bps = toNumber(item.bps);
+      if (bps !== null) {
+        splits.push({
+          delegatee: String(item.delegatee ?? ""),
+          bps,
+        });
+      }
+    }
+  }
+  return {
+    delegator: String(event.topic[1] ?? ""),
+    splits,
+  };
+}
+
+export interface SplitUndelegatedEventData {
+  delegator: string;
+}
+
+export function parseSplitUndelegatedEvent(event: SorobanEvent): SplitUndelegatedEventData | null {
+  if (event.topic[0] !== SPLIT_DELEGATION_TOPICS.splitUndelegated) return null;
+  return {
+    delegator: String(event.topic[1] ?? ""),
+  };
+}
+
+export interface DelegationRegisteredEventData {
+  delegator: string;
+  delegatee: string;
+  power: bigint;
+  chainDepth: number;
+}
+
+export function parseDelegationRegisteredEvent(event: SorobanEvent): DelegationRegisteredEventData | null {
+  if (event.topic[0] !== SPLIT_DELEGATION_TOPICS.delegationRegistered || !Array.isArray(event.value) || event.value.length < 3) {
+    return null;
+  }
+  const power = toBigInt(event.value[1]);
+  const chainDepth = toNumber(event.value[2]);
+  if (power === null || chainDepth === null) return null;
+  return {
+    delegator: String(event.topic[1] ?? ""),
+    delegatee: String(event.value[0] ?? ""),
+    power,
+    chainDepth,
+  };
+}
+
+export interface DelegationRevokedEventData {
+  delegator: string;
+  previousDelegatee: string;
+  atLedger: number;
+}
+
+export function parseDelegationRevokedEvent(event: SorobanEvent): DelegationRevokedEventData | null {
+  if (event.topic[0] !== SPLIT_DELEGATION_TOPICS.delegationRevoked || !Array.isArray(event.value) || event.value.length < 2) {
+    return null;
+  }
+  const atLedger = toNumber(event.value[1]);
+  if (atLedger === null) return null;
+  return {
+    delegator: String(event.topic[1] ?? ""),
+    previousDelegatee: String(event.value[0] ?? ""),
+    atLedger,
+  };
+}
+
+export interface DelegationDepthLimitUpdatedEventData {
+  oldLimit: number;
+  newLimit: number;
+}
+
+export function parseDelegationDepthLimitUpdatedEvent(event: SorobanEvent): DelegationDepthLimitUpdatedEventData | null {
+  if (event.topic[0] !== SPLIT_DELEGATION_TOPICS.delegationDepthLimitUpdated || !Array.isArray(event.value) || event.value.length < 2) {
+    return null;
+  }
+  const oldLimit = toNumber(event.value[0]);
+  const newLimit = toNumber(event.value[1]);
+  if (oldLimit === null || newLimit === null) return null;
+  return { oldLimit, newLimit };
+}
+
+export function subscribeToSplitDelegated(
+  tokenVotesAddress: string,
+  callback: (event: SorobanEvent) => void,
+  opts: SubscriptionOptions
+): () => void {
+  return createTopicSubscription(tokenVotesAddress, SPLIT_DELEGATION_TOPICS.splitDelegated, callback, opts);
+}
+
+export function subscribeToSplitUndelegated(
+  tokenVotesAddress: string,
+  callback: (event: SorobanEvent) => void,
+  opts: SubscriptionOptions
+): () => void {
+  return createTopicSubscription(tokenVotesAddress, SPLIT_DELEGATION_TOPICS.splitUndelegated, callback, opts);
+}
+
+export function subscribeToDelegationRegistered(
+  tokenVotesAddress: string,
+  callback: (event: SorobanEvent) => void,
+  opts: SubscriptionOptions
+): () => void {
+  return createTopicSubscription(tokenVotesAddress, SPLIT_DELEGATION_TOPICS.delegationRegistered, callback, opts);
+}
+
+export function subscribeToDelegationRevoked(
+  tokenVotesAddress: string,
+  callback: (event: SorobanEvent) => void,
+  opts: SubscriptionOptions
+): () => void {
+  return createTopicSubscription(tokenVotesAddress, SPLIT_DELEGATION_TOPICS.delegationRevoked, callback, opts);
+}
+
+export function subscribeToDelegationDepthLimitUpdated(
+  tokenVotesAddress: string,
+  callback: (event: SorobanEvent) => void,
+  opts: SubscriptionOptions
+): () => void {
+  return createTopicSubscription(tokenVotesAddress, SPLIT_DELEGATION_TOPICS.delegationDepthLimitUpdated, callback, opts);
+}
+
+// ── Admin and ownership rotation events (#1808) ─────────────────────────────
+
+// voting-rewards: AdminProposed / AdminAccepted
+export interface AdminProposedEventData {
+  newAdmin: string;
+}
+
+export function parseAdminProposedEvent(event: SorobanEvent): AdminProposedEventData | null {
+  if (event.topic[0] !== "AdminProposed") return null;
+  return { newAdmin: String(event.value ?? "") };
+}
+
+export interface AdminAcceptedEventData {
+  newAdmin: string;
+}
+
+export function parseAdminAcceptedEvent(event: SorobanEvent): AdminAcceptedEventData | null {
+  if (event.topic[0] !== "AdminAccepted") return null;
+  return { newAdmin: String(event.value ?? "") };
+}
+
+export function subscribeToAdminProposed(
+  contractAddress: string,
+  callback: (event: SorobanEvent) => void,
+  opts: SubscriptionOptions
+): () => void {
+  return createTopicSubscription(contractAddress, "AdminProposed", callback, opts);
+}
+
+export function subscribeToAdminAccepted(
+  contractAddress: string,
+  callback: (event: SorobanEvent) => void,
+  opts: SubscriptionOptions
+): () => void {
+  return createTopicSubscription(contractAddress, "AdminAccepted", callback, opts);
+}
+
+// signal-anchor / conviction-voting: AdminChanged
+export interface AdminChangedEventData {
+  oldAdmin: string;
+  newAdmin: string;
+}
+
+export function parseAdminChangedEvent(event: SorobanEvent): AdminChangedEventData | null {
+  if (event.topic[0] !== "AdminChanged" || !Array.isArray(event.value) || event.value.length < 2) {
+    return null;
+  }
+  return {
+    oldAdmin: String(event.value[0] ?? event.topic[1] ?? ""),
+    newAdmin: String(event.value[1] ?? ""),
+  };
+}
+
+export function subscribeToAdminChanged(
+  contractAddress: string,
+  callback: (event: SorobanEvent) => void,
+  opts: SubscriptionOptions
+): () => void {
+  return createTopicSubscription(contractAddress, "AdminChanged", callback, opts);
+}
+
+// governor: PauserChanged
+export interface PauserChangedEventData {
+  oldPauser: string;
+  newPauser: string;
+}
+
+export function parsePauserChangedEvent(event: SorobanEvent): PauserChangedEventData | null {
+  if (event.topic[0] !== "PauserChanged" || !Array.isArray(event.value) || event.value.length < 2) {
+    return null;
+  }
+  return {
+    oldPauser: String(event.value[0] ?? ""),
+    newPauser: String(event.value[1] ?? ""),
+  };
+}
+
+export function subscribeToPauserChanged(
+  governorAddress: string,
+  callback: (event: SorobanEvent) => void,
+  opts: SubscriptionOptions
+): () => void {
+  return createTopicSubscription(governorAddress, "PauserChanged", callback, opts);
+}
+
+// treasury: OwnershipProposed / OwnershipTransferred
+export interface OwnershipProposedEventData {
+  newOwner: string;
+}
+
+export function parseOwnershipProposedEvent(event: SorobanEvent): OwnershipProposedEventData | null {
+  if (event.topic[0] !== "OwnershipProposed") return null;
+  return {
+    newOwner: String(Array.isArray(event.value) ? event.value[0] : event.value ?? ""),
+  };
+}
+
+export interface OwnershipTransferredEventData {
+  newOwner: string;
+}
+
+export function parseOwnershipTransferredEvent(event: SorobanEvent): OwnershipTransferredEventData | null {
+  if (event.topic[0] !== "OwnershipTransferred") return null;
+  return {
+    newOwner: String(Array.isArray(event.value) ? event.value[0] : event.value ?? ""),
+  };
+}
+
+export function subscribeToOwnershipProposed(
+  treasuryAddress: string,
+  callback: (event: SorobanEvent) => void,
+  opts: SubscriptionOptions
+): () => void {
+  return createTopicSubscription(treasuryAddress, "OwnershipProposed", callback, opts);
+}
+
+export function subscribeToOwnershipTransferred(
+  treasuryAddress: string,
+  callback: (event: SorobanEvent) => void,
+  opts: SubscriptionOptions
+): () => void {
+  return createTopicSubscription(treasuryAddress, "OwnershipTransferred", callback, opts);
+}
+
