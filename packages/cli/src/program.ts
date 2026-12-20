@@ -519,6 +519,9 @@ export function createProgram(): Command {
         .option("--quorum-numerator <percent>", "quorum as a percentage of total voting power (0-100)", "4")
         .option("--proposal-threshold <amount>", "voting power required to propose, in base units", "100000000")
         .option("--timelock-delay <seconds>", "minimum delay before a queued proposal can execute", "3600")
+        .option("--execution-window <seconds>", "how long a ready operation stays executable", "1209600")
+        .option("--treasury-owners <addresses>", "comma-separated owner addresses for an optional treasury deployment")
+        .option("--treasury-threshold <n>", "treasury approval threshold (default: number of owners)")
         .option("--vote-type <type>", "simple|extended|quadratic", "extended")
         .option("--proposal-grace-period <ledgers>", "ledgers a succeeded proposal stays executable", "120960")
         .option("--keypair <file>", "deployer keypair file path")
@@ -531,10 +534,23 @@ export function createProgram(): Command {
           const votingPeriod = parseU32(options.votingPeriod, "voting-period");
           const quorumNumerator = parseU32(options.quorumNumerator, "quorum-numerator");
           const timelockDelay = parseU64(options.timelockDelay, "timelock-delay");
+          const executionWindow = parseU64(options.executionWindow, "execution-window");
           // Mirror the factory contract's own checks so a bad deploy fails before signing.
           if (votingPeriod === 0) throw new Error("voting-period must be greater than 0");
           if (quorumNumerator > 100) throw new Error("quorum-numerator must be between 0 and 100");
           if (timelockDelay === 0n) throw new Error("timelock-delay must be greater than 0");
+          if (executionWindow === 0n) throw new Error("execution-window must be greater than 0");
+          const treasuryOwners = options.treasuryOwners
+            ? String(options.treasuryOwners)
+                .split(",")
+                .map((owner: string) => parseAddress(owner.trim(), "treasury-owners"))
+            : undefined;
+          if (treasuryOwners && treasuryOwners.length === 0) {
+            throw new Error("treasury-owners must list at least one address");
+          }
+          const treasuryThreshold = options.treasuryThreshold
+            ? parseU32(options.treasuryThreshold, "treasury-threshold")
+            : undefined;
 
           const keypairPath = options.keypair ?? cfg.keypairFile;
           const needsSigner = !global.dryRun || !options.guardian;
@@ -554,6 +570,9 @@ export function createProgram(): Command {
             guardian,
             voteType: parseVoteType(options.voteType),
             proposalGracePeriod: parseU32(options.proposalGracePeriod, "proposal-grace-period"),
+            executionWindow,
+            ...(treasuryOwners ? { treasuryOwners } : {}),
+            ...(treasuryThreshold != null ? { treasuryThreshold } : {}),
           };
 
           if (global.dryRun) {

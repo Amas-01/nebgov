@@ -8,7 +8,7 @@ use soroban_sdk::{
 };
 
 mod events;
-use events::emit_governor_deployed;
+use events::{emit_governor_deployed, emit_native_token_updated, emit_wasm_hashes_updated};
 
 const DEPLOYED_CONTRACT_COUNT: i128 = 3;
 const MIN_CONTRACT_RESERVE_STROOPS: i128 = 5_000_000;
@@ -26,6 +26,7 @@ pub enum FactoryError {
     WasmNotFound = 6,
     NotInitialized = 7,
     GovernorNotFound = 8,
+    InvalidExecutionWindow = 9,
 }
 
 #[contracttype]
@@ -44,7 +45,37 @@ pub struct GovernorEntry {
     pub governor: Address,
     pub timelock: Address,
     pub token: Address,
+    /// WASM hash the governor contract was deployed from.
+    pub governor_wasm: BytesN<32>,
+    /// WASM hash the timelock contract was deployed from.
+    pub timelock_wasm: BytesN<32>,
+    /// WASM hash the token-votes contract was deployed from.
+    pub token_votes_wasm: BytesN<32>,
+    /// Treasury deployed alongside the stack, if requested.
+    pub treasury: Option<Address>,
     pub deployer: Address,
+}
+
+/// Parameters for `deploy`. Grouped into a struct because Soroban contract
+/// functions are limited to 10 arguments.
+#[contracttype]
+#[derive(Clone)]
+pub struct DeploySettings {
+    pub voting_delay: u32,
+    pub voting_period: u32,
+    pub quorum_numerator: u32,
+    pub proposal_threshold: i128,
+    pub timelock_delay: u64,
+    pub guardian: Address,
+    pub vote_type: u32, // 0=Simple, 1=Extended, 2=Quadratic
+    pub proposal_grace_period: u32,
+    /// How long a ready timelock operation stays executable (seconds).
+    pub execution_window: u64,
+    /// When set (and a treasury WASM is configured), a treasury is deployed
+    /// and initialized with these owners. `treasury_threshold` defaults to
+    /// `owners.len()` when omitted.
+    pub treasury_owners: Option<Vec<Address>>,
+    pub treasury_threshold: Option<u32>,
 }
 
 #[contracttype]
@@ -54,6 +85,7 @@ pub enum DataKey {
     GovernorWasm,
     TimelockWasm,
     TokenVotesWasm,
+    TreasuryWasm,
     Admin,
     NativeToken,
 }
@@ -71,6 +103,17 @@ pub trait TimelockTrait {
         governor: Address,
         min_delay: u64,
         execution_window: u64,
+    );
+}
+
+#[contractclient(name = "TreasuryInitClient")]
+pub trait TreasuryInitTrait {
+    fn initialize(
+        env: Env,
+        admin: Address,
+        owners: Vec<Address>,
+        threshold: u32,
+        governor: Address,
     );
 }
 
@@ -155,6 +198,38 @@ impl GovernorFactoryContract {
         env.storage()
             .instance()
             .set(&DataKey::TokenVotesWasm, &token_votes_wasm);
+
+        emit_wasm_hashes_updated(
+            &env,
+            &admin,
+            &governor_wasm,
+            &timelock_wasm,
+            &token_votes_wasm,
+        );
+    }
+
+    /// Configure the treasury WASM hash used when `deploy` is asked to also
+    /// stand up a treasury. Pass `None` to disable treasury deployments.
+    pub fn set_treasury_wasm(env: Env, admin: Address, treasury_wasm: Option<BytesN<32>>) {
+        admin.require_auth();
+        let stored_admin: Address = env
+            .storage()
+            .instance()
+            .get(&DataKey::Admin)
+            .unwrap_or_else(|| env.panic_with_error(FactoryError::NotInitialized));
+        if admin != stored_admin {
+            panic!("not admin");
+        }
+
+        match treasury_wasm {
+            Some(hash) => env.storage().instance().set(&DataKey::TreasuryWasm, &hash),
+            None => env.storage().instance().remove(&DataKey::TreasuryWasm),
+        };
+    }
+
+    /// Return the configured treasury WASM hash, if treasury deployments are enabled.
+    pub fn treasury_wasm(env: Env) -> Option<BytesN<32>> {
+        env.storage().instance().get(&DataKey::TreasuryWasm)
     }
 
     /// Configure the network native asset token contract used for deployer
@@ -173,6 +248,8 @@ impl GovernorFactoryContract {
         env.storage()
             .instance()
             .set(&DataKey::NativeToken, &native_token);
+
+        emit_native_token_updated(&env, &admin, &native_token);
     }
 
     /// Return the configured native asset token contract, if any.
@@ -187,21 +264,22 @@ impl GovernorFactoryContract {
     }
 
     /// Deploy a new governor + timelock pair and register it.
-    #[allow(clippy::too_many_arguments)]
-    pub fn deploy(
-        env: Env,
-        deployer: Address,
-        token: Address,
-        voting_delay: u32,
-        voting_period: u32,
-        quorum_numerator: u32,
-        proposal_threshold: i128,
-        timelock_delay: u64,
-        guardian: Address,
-        vote_type: u32, // 0=Simple, 1=Extended, 2=Quadratic
-        proposal_grace_period: u32,
-    ) -> u64 {
+    pub fn deploy(env: Env, deployer: Address, token: Address, settings: DeploySettings) -> u64 {
         deployer.require_auth();
+
+        let DeploySettings {
+            voting_delay,
+            voting_period,
+            quorum_numerator,
+            proposal_threshold,
+            timelock_delay,
+            guardian,
+            vote_type,
+            proposal_grace_period,
+            execution_window,
+            treasury_owners,
+            treasury_threshold,
+        } = settings;
 
         // Validate settings before deploying so misconfigured governors are
         // rejected before any contract deployment takes place.
@@ -221,6 +299,14 @@ impl GovernorFactoryContract {
         if vote_type > 2 {
             env.panic_with_error(FactoryError::InvalidVoteType);
         }
+        if execution_window == 0 {
+            env.panic_with_error(FactoryError::InvalidExecutionWindow);
+        }
+        let treasury_wasm: Option<BytesN<32>> =
+            env.storage().instance().get(&DataKey::TreasuryWasm);
+        if treasury_owners.is_some() && treasury_wasm.is_none() {
+            env.panic_with_error(FactoryError::WasmNotFound);
+        }
         Self::require_sufficient_deploy_balance(&env, &deployer);
 
         let count: u64 = env
@@ -231,19 +317,16 @@ impl GovernorFactoryContract {
         let id = count + 1;
 
         // Retrieve WASM hashes from storage
-        #[allow(unused_variables)]
         let governor_wasm: BytesN<32> = env
             .storage()
             .instance()
             .get(&DataKey::GovernorWasm)
             .unwrap_or_else(|| env.panic_with_error(FactoryError::WasmNotFound));
-        #[allow(unused_variables)]
         let timelock_wasm: BytesN<32> = env
             .storage()
             .instance()
             .get(&DataKey::TimelockWasm)
             .unwrap_or_else(|| env.panic_with_error(FactoryError::WasmNotFound));
-        #[allow(unused_variables)]
         let token_votes_wasm: BytesN<32> = env
             .storage()
             .instance()
@@ -298,21 +381,21 @@ impl GovernorFactoryContract {
                 let token_votes_addr = env
                     .deployer()
                     .with_current_contract(BytesN::from_array(&env, &salt_bin))
-                    .deploy(token_votes_wasm);
+                    .deploy(token_votes_wasm.clone());
 
                 // Deploy Timelock (salt suffix 2)
                 salt_bin[31] = 2;
                 let timelock_addr = env
                     .deployer()
                     .with_current_contract(BytesN::from_array(&env, &salt_bin))
-                    .deploy(timelock_wasm);
+                    .deploy(timelock_wasm.clone());
 
                 // Deploy Governor (salt suffix 3)
                 salt_bin[31] = 3;
                 let governor_addr = env
                     .deployer()
                     .with_current_contract(BytesN::from_array(&env, &salt_bin))
-                    .deploy(governor_wasm);
+                    .deploy(governor_wasm.clone());
 
                 (token_votes_addr, timelock_addr, governor_addr)
             }
@@ -326,7 +409,7 @@ impl GovernorFactoryContract {
             &deployer,
             &governor_addr,
             &timelock_delay,
-            &1_209_600u64, // Default execution window (14 days)
+            &execution_window,
         );
 
         // 3. Initialize Governor with Token-Votes and Timelock addresses
@@ -351,11 +434,52 @@ impl GovernorFactoryContract {
             &proposal_grace_period,
         );
 
+        // 4. Optionally deploy a treasury governed by the new governor.
+        // Deploying a treasury requires both a configured treasury WASM hash
+        // (set_treasury_wasm) and an explicit owner list in the deploy args.
+        let treasury_addr = if let Some(owners) = treasury_owners {
+            let threshold = treasury_threshold.unwrap_or(owners.len());
+
+            salt_bin[31] = 4;
+            #[cfg(test)]
+            let treasury_addr = {
+                use sorogov_treasury::TreasuryContract;
+                let addr = env
+                    .deployer()
+                    .with_current_contract(BytesN::from_array(&env, &salt_bin))
+                    .deployed_address();
+                env.register_at(&addr, TreasuryContract, ());
+                addr
+            };
+            #[cfg(not(test))]
+            let treasury_addr = {
+                let wasm = treasury_wasm
+                    .unwrap_or_else(|| env.panic_with_error(FactoryError::WasmNotFound));
+                env.deployer()
+                    .with_current_contract(BytesN::from_array(&env, &salt_bin))
+                    .deploy(wasm)
+            };
+
+            TreasuryInitClient::new(&env, &treasury_addr).initialize(
+                &deployer,
+                &owners,
+                &threshold,
+                &governor_addr,
+            );
+            Some(treasury_addr)
+        } else {
+            None
+        };
+
         let entry = GovernorEntry {
             id,
             governor: governor_addr.clone(),
             timelock: timelock_addr.clone(),
             token: token_votes_addr.clone(),
+            governor_wasm: governor_wasm.clone(),
+            timelock_wasm: timelock_wasm.clone(),
+            token_votes_wasm: token_votes_wasm.clone(),
+            treasury: treasury_addr.clone(),
             deployer: deployer.clone(),
         };
 
@@ -372,6 +496,10 @@ impl GovernorFactoryContract {
             &governor_addr,
             &timelock_addr,
             &token_votes_addr,
+            &governor_wasm,
+            &timelock_wasm,
+            &token_votes_wasm,
+            &treasury_addr,
             &deployer,
         );
 

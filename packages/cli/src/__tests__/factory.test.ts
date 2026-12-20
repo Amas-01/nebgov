@@ -32,6 +32,7 @@ const defaultSettings = {
   timelockDelay: 3600n,
   voteType: VoteType.Extended,
   proposalGracePeriod: 120_960,
+  executionWindow: 1209600n,
 };
 
 describe("factory deploy", () => {
@@ -102,6 +103,7 @@ describe("factory deploy", () => {
       guardian: ACCOUNT,
       voteType: VoteType.Quadratic,
       proposalGracePeriod: 1000,
+      executionWindow: 1209600n,
     });
   });
 
@@ -123,6 +125,7 @@ describe("factory deploy", () => {
       ...defaultSettings,
       proposalThreshold: "100000000",
       timelockDelay: "3600",
+      executionWindow: "1209600",
       guardian: ACCOUNT,
     });
   });

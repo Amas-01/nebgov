@@ -401,6 +401,26 @@ export function createApp(server: SorobanRpc.Server): express.Application {
     },
   );
 
+  // GET /factory/wasm-hashes — latest WASM hashes and native token configured
+  // on the governor factory (updated by WasmHashesUpdated/NativeTokenUpdated).
+  app.get(
+    "/factory/wasm-hashes",
+    async (_req: Request, res: Response): Promise<void> => {
+      try {
+        const data = await cached("factory:wasm_hashes:latest", TTL.factory, async () => {
+          const result = await pool.query(
+            `SELECT governor_wasm, timelock_wasm, token_votes_wasm, native_token, updated_ledger, updated_at
+             FROM factory_wasm_hashes WHERE id = 1`,
+          );
+          return { data: result.rows[0] ?? null };
+        });
+        res.json(data);
+      } catch {
+        res.status(500).json({ error: "Internal server error" });
+      }
+    },
+  );
+
   // GET /factory/governors?deployer=G...&limit=20&offset=0
   app.get(
     "/factory/governors",

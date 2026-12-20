@@ -63,6 +63,30 @@ fn upload_wasms(env: &Env) -> (BytesN<32>, BytesN<32>, BytesN<32>) {
     (governor_hash, timelock_hash, token_votes_hash)
 }
 
+/// Build deploy settings with the treasury fields defaulted to "no treasury".
+fn deploy_settings(
+    guardian: &Address,
+    voting_delay: u32,
+    voting_period: u32,
+    quorum_numerator: u32,
+    proposal_threshold: i128,
+    timelock_delay: u64,
+) -> DeploySettings {
+    DeploySettings {
+        voting_delay,
+        voting_period,
+        quorum_numerator,
+        proposal_threshold,
+        timelock_delay,
+        guardian: guardian.clone(),
+        vote_type: 1,
+        proposal_grace_period: 120_960,
+        execution_window: 1_209_600,
+        treasury_owners: None,
+        treasury_threshold: None,
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Integration Test: Factory deploy produces working governor
 // ---------------------------------------------------------------------------
@@ -110,20 +134,18 @@ fn factory_deploy_produces_working_governor() {
     let proposal_threshold = 0i128;
     let timelock_delay = 1u64; // 1 second for fast testing
     let guardian = admin.clone();
-    let vote_type = 1u32;
-    let proposal_grace_period = 120_960u32;
 
     let deploy_id = factory.deploy(
         &deployer,
         &token_addr,
-        &voting_delay,
-        &voting_period,
-        &quorum_numerator,
-        &proposal_threshold,
-        &timelock_delay,
-        &guardian,
-        &vote_type,
-        &proposal_grace_period,
+        &deploy_settings(
+            &guardian,
+            voting_delay,
+            voting_period,
+            quorum_numerator,
+            proposal_threshold,
+            timelock_delay,
+        ),
     );
 
     // ------------------------------------------------------------------
@@ -314,8 +336,6 @@ fn test_get_governor_returns_correct_addresses() {
     let deployer = Address::generate(&env);
     let token = Address::generate(&env);
     let guardian = admin.clone();
-    let vote_type = 1u32;
-    let proposal_grace_period = 120_960u32;
 
     let factory_id = env.register(GovernorFactoryContract, ());
     let factory = GovernorFactoryContractClient::new(&env, &factory_id);
@@ -326,14 +346,7 @@ fn test_get_governor_returns_correct_addresses() {
     let id1 = factory.deploy(
         &deployer,
         &token,
-        &100u32,
-        &1000u32,
-        &50u32,
-        &0i128,
-        &3600u64,
-        &guardian,
-        &vote_type,
-        &proposal_grace_period,
+        &deploy_settings(&guardian, 100, 1000, 50, 0, 3600),
     );
 
     // Retrieve and verify
@@ -345,14 +358,7 @@ fn test_get_governor_returns_correct_addresses() {
     let id2 = factory.deploy(
         &deployer,
         &token,
-        &200u32,
-        &2000u32,
-        &40u32,
-        &0i128,
-        &7200u64,
-        &guardian,
-        &vote_type,
-        &proposal_grace_period,
+        &deploy_settings(&guardian, 200, 2000, 40, 0, 7200),
     );
 
     // Retrieve both and verify they're distinct
@@ -389,8 +395,6 @@ fn test_factory_emits_deployment_event() {
     let deployer = Address::generate(&env);
     let token = Address::generate(&env);
     let guardian = admin.clone();
-    let vote_type = 1u32;
-    let proposal_grace_period = 120_960u32;
 
     let factory_id = env.register(GovernorFactoryContract, ());
     let factory = GovernorFactoryContractClient::new(&env, &factory_id);
@@ -404,14 +408,7 @@ fn test_factory_emits_deployment_event() {
     factory.deploy(
         &deployer,
         &token,
-        &100u32,
-        &1000u32,
-        &50u32,
-        &0i128,
-        &3600u64,
-        &guardian,
-        &vote_type,
-        &proposal_grace_period,
+        &deploy_settings(&guardian, 100, 1000, 50, 0, 3600),
     );
 
     // Verify at least one event was emitted during deployment
@@ -450,8 +447,6 @@ fn test_deterministic_address_prediction() {
     let deployer = Address::generate(&env);
     let token = Address::generate(&env);
     let guardian = admin.clone();
-    let vote_type = 1u32;
-    let proposal_grace_period = 120_960u32;
 
     let factory_id = env.register(GovernorFactoryContract, ());
     let factory = GovernorFactoryContractClient::new(&env, &factory_id);
@@ -462,14 +457,7 @@ fn test_deterministic_address_prediction() {
     let id1 = factory.deploy(
         &deployer,
         &token,
-        &100u32,
-        &1000u32,
-        &50u32,
-        &0i128,
-        &3600u64,
-        &guardian,
-        &vote_type,
-        &proposal_grace_period,
+        &deploy_settings(&guardian, 100, 1000, 50, 0, 3600),
     );
     let entry1 = factory.get_governor(&id1);
 

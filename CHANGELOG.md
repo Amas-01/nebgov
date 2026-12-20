@@ -49,6 +49,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Governor Factory: `deploy` now takes a `DeploySettings` struct (Soroban's 10-argument limit) that adds a configurable timelock `execution_window`, records the deployed WASM hashes and optional treasury in `GovernorEntry`, and can deploy a treasury alongside the stack when `set_treasury_wasm` is configured. `update_wasm_hashes` and `set_native_token` now emit `WasmHashesUpdated` and `NativeTokenUpdated` events. The indexer stores the new fields (migration 036) and exposes `GET /factory/wasm-hashes`.
+
 - Treasury: owner, approval, cancellation, and batch-transfer validation now
   returns typed contract errors mirrored by the SDK. (#1868)
 

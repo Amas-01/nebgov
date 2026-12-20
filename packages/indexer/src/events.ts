@@ -43,6 +43,8 @@ const TOPIC_MAP: Record<string, string> = {
   ConfigUpdated: "ConfigUpdated",
   GovernorUpgraded: "GovernorUpgraded",
   GovernorDeployed: "GovernorDeployed",
+  WasmHashesUpdated: "WasmHashesUpdated",
+  NativeTokenUpdated: "NativeTokenUpdated",
   ReputationUpdated: "ReputationUpdated",
   EffectiveThresholdChanged: "EffectiveThresholdChanged",
   DelegatedBySig: "DelegatedBySig",
@@ -514,6 +516,12 @@ export async function processEvents(
           switch (eventType) {
             case "GovernorDeployed":
               await handleGovernorDeployed(event, topics);
+              break;
+            case "WasmHashesUpdated":
+              await handleWasmHashesUpdated(event);
+              break;
+            case "NativeTokenUpdated":
+              await handleNativeTokenUpdated(event);
               break;
             default:
               break;
@@ -3571,15 +3579,19 @@ async function handleGovernorDeployed(
   const governor = String(raw.governor ?? "");
   const timelock = String(raw.timelock ?? "");
   const tokenVotes = String(raw.token_votes ?? "");
+  const governorWasm = String(raw.governor_wasm ?? "");
+  const timelockWasm = String(raw.timelock_wasm ?? "");
+  const tokenVotesWasm = String(raw.token_votes_wasm ?? "");
+  const treasury = raw.treasury == null ? null : String(raw.treasury);
   const deployedAt = Number(raw.timestamp);
   const eventId = (event as SorobanRpc.Api.EventResponse & { id?: string }).id ?? "";
   const txHash = event.txHash ?? "";
 
   await pool.query(
     `INSERT INTO factory_governors
-       (governor_id, governor, timelock, token_votes, deployer, deployed_at, ledger, event_id, transaction_hash)
-     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)`,
-    [governorId, governor, timelock, tokenVotes, deployer, deployedAt, event.ledger, eventId, txHash],
+       (governor_id, governor, timelock, token_votes, governor_wasm, timelock_wasm, token_votes_wasm, treasury, deployer, deployed_at, ledger, event_id, transaction_hash)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)`,
+    [governorId, governor, timelock, tokenVotes, governorWasm, timelockWasm, tokenVotesWasm, treasury, deployer, deployedAt, event.ledger, eventId, txHash],
   );
   invalidatePattern("factory:governors:");
   broadcast({
@@ -3589,9 +3601,67 @@ async function handleGovernorDeployed(
       governor,
       timelock,
       token_votes: tokenVotes,
+      governor_wasm: governorWasm,
+      timelock_wasm: timelockWasm,
+      token_votes_wasm: tokenVotesWasm,
+      treasury,
       deployer,
       deployed_at: deployedAt,
       ledger: event.ledger,
     },
+  });
+}
+
+async function handleWasmHashesUpdated(
+  event: SorobanRpc.Api.EventResponse,
+): Promise<void> {
+  const raw = scValToNative(event.value) as Record<string, unknown>;
+  await pool.query(
+    `INSERT INTO factory_wasm_hashes
+       (id, governor_wasm, timelock_wasm, token_votes_wasm, updated_ledger)
+     VALUES (1, $1, $2, $3, $4)
+     ON CONFLICT (id) DO UPDATE SET
+       governor_wasm = EXCLUDED.governor_wasm,
+       timelock_wasm = EXCLUDED.timelock_wasm,
+       token_votes_wasm = EXCLUDED.token_votes_wasm,
+       updated_ledger = EXCLUDED.updated_ledger,
+       updated_at = NOW()`,
+    [
+      String(raw.governor_wasm ?? ""),
+      String(raw.timelock_wasm ?? ""),
+      String(raw.token_votes_wasm ?? ""),
+      event.ledger,
+    ],
+  );
+  invalidatePattern("factory:wasm_hashes:");
+  broadcast({
+    type: "wasm_hashes_updated",
+    data: {
+      governor_wasm: String(raw.governor_wasm ?? ""),
+      timelock_wasm: String(raw.timelock_wasm ?? ""),
+      token_votes_wasm: String(raw.token_votes_wasm ?? ""),
+      ledger: event.ledger,
+    },
+  });
+}
+
+async function handleNativeTokenUpdated(
+  event: SorobanRpc.Api.EventResponse,
+): Promise<void> {
+  const raw = scValToNative(event.value) as Record<string, unknown>;
+  const token = String(raw.token ?? "");
+  await pool.query(
+    `INSERT INTO factory_wasm_hashes (id, native_token, updated_ledger)
+     VALUES (1, $1, $2)
+     ON CONFLICT (id) DO UPDATE SET
+       native_token = EXCLUDED.native_token,
+       updated_ledger = EXCLUDED.updated_ledger,
+       updated_at = NOW()`,
+    [token, event.ledger],
+  );
+  invalidatePattern("factory:wasm_hashes:");
+  broadcast({
+    type: "native_token_updated",
+    data: { token, ledger: event.ledger },
   });
 }

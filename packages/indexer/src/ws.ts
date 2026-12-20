@@ -88,7 +88,10 @@ export type WsEventType =
   | "action_executed"
   | "membership_rotated"
   | "threshold_updated"
-  | "action_ttl_updated";
+  | "action_ttl_updated"
+  | "governor_deployed"
+  | "wasm_hashes_updated"
+  | "native_token_updated";
 
 export interface WsEvent {
   type: WsEventType;

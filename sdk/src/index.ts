@@ -23,6 +23,16 @@ export { DelegationSigClient } from "./delegation-sig";
 export type { DelegationSigConfig, DelegationTxResult } from "./delegation-sig";
 export { FactoryClient } from "./factory";
 export type { GovernorEntry, DeploySettings } from "./factory";
+export {
+  parseGovernorDeployedEvent,
+  parseWasmHashesUpdatedEvent,
+  parseNativeTokenUpdatedEvent,
+} from "./events";
+export type {
+  GovernorDeployedEventData,
+  WasmHashesUpdatedEventData,
+  NativeTokenUpdatedEventData,
+} from "./events";
 export { TimelockClient } from "./timelock";
 export type { TimelockOperation, TimelockBatchOperation } from "./timelock";
 export { TreasuryClient } from "./treasury";

@@ -1585,6 +1585,7 @@ dependencies = [
  "sorogov-governor",
  "sorogov-timelock",
  "sorogov-token-votes",
+ "sorogov-treasury",
 ]
 
 [[package]]

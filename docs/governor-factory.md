@@ -25,7 +25,7 @@ Deploy Token-Votes, Timelock, Governor (salts derived from the governor ID)
           ↓
 Initialize Token-Votes(deployer, token)
           ↓
-Initialize Timelock(deployer, governor, timelock_delay, 1_209_600)
+Initialize Timelock(deployer, governor, timelock_delay, execution_window)
           ↓
 Initialize Governor(deployer, token_votes, timelock, ...settings)
           ↓
@@ -41,7 +41,7 @@ Each step runs inside the same invocation. If any step fails, the whole call rev
 - **Governor ID**: A `u64` starting at `1`. IDs are assigned sequentially by `governor_count() + 1`.
 - **Deterministic addresses**: Each contract's salt is derived from the governor ID and a per-contract suffix (`1` for Token-Votes, `2` for Timelock, `3` for Governor). For a given factory and ID, the three addresses are predictable before the deploy call.
 - **Deployer as admin**: The `deployer` address becomes the admin of the Token-Votes, Timelock and Governor instances it creates.
-- **Execution window**: The Timelock is always initialized with an execution window of `1_209_600` (14 days). It is not a `deploy` parameter.
+- **Execution window**: The Timelock is initialized with the `execution_window` deploy parameter (must be greater than `0`). The SDK defaults it to `1_209_600` (14 days).
 - **Native-asset preflight**: When the factory admin has configured a native token with `set_native_token`, `deploy` requires the deployer to hold at least `estimate_deploy_cost()` stroops of that token. The estimate is `3 × 5_000_000` stroops.
 - **Quorum of zero**: A `quorum_numerator` of `0` is valid. The governor treats it as "any positive vote count satisfies quorum", which suits signaling and prediction-market use cases.
 
@@ -53,7 +53,9 @@ Each step runs inside the same invocation. If any step fails, the whole call rev
 | `set_native_token` | `(admin: Address, native_token: Address)` | Sets the native-asset token contract used for the deployer balance preflight. | `admin` (must match the stored admin) |
 | `native_token` | `() -> Option<Address>` | Returns the configured native-asset token contract, if any. | None (read-only) |
 | `estimate_deploy_cost` | `() -> i128` | Returns the minimum native-asset reserve, in stroops, required to deploy the three-contract stack. | None (read-only) |
-| `deploy` | `(deployer: Address, token: Address, voting_delay: u32, voting_period: u32, quorum_numerator: u32, proposal_threshold: i128, timelock_delay: u64, guardian: Address, vote_type: u32, proposal_grace_period: u32) -> u64` | Deploys and initializes a governor stack for `token`, registers it, and returns its governor ID. | `deployer` |
+| `deploy` | `(deployer: Address, token: Address, settings: DeploySettings) -> u64` | Deploys and initializes a governor stack for `token`, registers it, and returns its governor ID. `DeploySettings` bundles `voting_delay`, `voting_period`, `quorum_numerator`, `proposal_threshold`, `timelock_delay`, `guardian`, `vote_type`, `proposal_grace_period`, `execution_window`, `treasury_owners` and `treasury_threshold`. | `deployer` |
+| `set_treasury_wasm` | `(admin: Address, treasury_wasm: Option<BytesN<32>>)` | Sets (or clears, with `None`) the treasury WASM hash used when `deploy` is asked to also deploy a treasury. | `admin` (must match the stored admin) |
+| `treasury_wasm` | `() -> Option<BytesN<32>>` | Returns the configured treasury WASM hash, if any. | None (read-only) |
 | `get_governor` | `(id: u64) -> GovernorEntry` | Returns the registry entry for a governor ID. | None (read-only) |
 | `get_all_governors` | `(offset: u32, limit: u32) -> Vec<GovernorEntry>` | Returns a paginated slice of the registry, in deployment order. Out-of-range offsets return an empty list. | None (read-only) |
 | `governor_count` | `() -> u64` | Returns the total number of governors deployed so far. | None (read-only) |
@@ -71,6 +73,9 @@ Each step runs inside the same invocation. If any step fails, the whole call rev
 | `guardian` | `Address` | Guardian address passed to the Governor. |
 | `vote_type` | `u32` | `0` = Simple, `1` = Extended, `2` = Quadratic. Values above `2` are rejected. |
 | `proposal_grace_period` | `u32` | Passed through to the Governor. |
+| `execution_window` | `u64` | Must be greater than `0`. Passed to the Timelock as the execution window. |
+| `treasury_owners` | `Option<Vec<Address>>` | When `Some` (and a treasury WASM is configured via `set_treasury_wasm`), a treasury is deployed with salt suffix `4` and initialized with the new governor. |
+| `treasury_threshold` | `Option<u32>` | Treasury approval threshold; defaults to `treasury_owners.len()`. |
 
 Validation runs before any contract is deployed, so a misconfigured call fails without creating partial state.
 
@@ -81,10 +86,14 @@ Each successful `deploy` writes a `GovernorEntry` keyed by its ID:
 ```rust
 pub struct GovernorEntry {
     pub id: u64,
-    pub governor: Address,   // Governor contract
-    pub timelock: Address,   // Timelock contract
-    pub token: Address,      // Token-Votes contract (not the underlying governance token)
-    pub deployer: Address,   // Address that called deploy
+    pub governor: Address,        // Governor contract
+    pub timelock: Address,        // Timelock contract
+    pub token: Address,           // Token-Votes contract (not the underlying governance token)
+    pub governor_wasm: BytesN<32>,    // WASM hash the governor was deployed from
+    pub timelock_wasm: BytesN<32>,    // WASM hash the timelock was deployed from
+    pub token_votes_wasm: BytesN<32>, // WASM hash the token-votes was deployed from
+    pub treasury: Option<Address>,    // Treasury deployed alongside, if requested
+    pub deployer: Address,        // Address that called deploy
 }
 ```
 
@@ -94,7 +103,9 @@ The `token` field holds the **Token-Votes** address the factory created. To find
 
 | Topic | Data Payload | Emitted When |
 | --- | --- | --- |
-| `("GovernorDeployed", deployer: Address)` | `GovernorDeployedEvent { id, governor, timelock, token_votes, deployer, timestamp }` | A governor stack is deployed and registered by `deploy`. |
+| `("GovernorDeployed", deployer: Address)` | `GovernorDeployedEvent { id, governor, timelock, token_votes, governor_wasm, timelock_wasm, token_votes_wasm, treasury, deployer, timestamp }` | A governor stack is deployed and registered by `deploy`. |
+| `("WasmHashesUpdated", admin: Address)` | `WasmHashesUpdatedEvent { governor_wasm, timelock_wasm, token_votes_wasm, timestamp }` | `update_wasm_hashes` rotates the WASM hashes used for future deployments. |
+| `("NativeTokenUpdated", admin: Address)` | `NativeTokenUpdatedEvent { token, timestamp }` | `set_native_token` changes the native-asset token used for the deploy-balance preflight. |
 
 `timestamp` is the ledger timestamp at deployment. `token_votes` is the same address stored as `token` in the registry entry.
 
@@ -112,6 +123,7 @@ The `token` field holds the **Token-Votes** address the factory created. To find
 | 6 | `WasmNotFound` | A contract WASM hash is missing from factory storage. |
 | 7 | `NotInitialized` | `set_native_token` was called before `initialize`. |
 | 8 | `GovernorNotFound` | `get_governor` was called with an ID that is not registered. |
+| 9 | `InvalidExecutionWindow` | `execution_window` is `0`. |
 
 Some failures use plain panics rather than error codes:
 

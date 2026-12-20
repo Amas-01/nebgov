@@ -22,6 +22,9 @@ const TOPICS = {
   legacyProposalCreated: "prop_crtd",
   legacyVoteCast: "vote",
   legacyProposalExecuted: "execute",
+  governorDeployed: "GovernorDeployed",
+  wasmHashesUpdated: "WasmHashesUpdated",
+  nativeTokenUpdated: "NativeTokenUpdated",
 } as const;
 
 export interface SorobanEvent {
@@ -2572,169 +2575,82 @@ export function subscribeToRecurringStreamCompleted(
 }
 
 
-// ── Conviction voting contract events ────────────────────────────────────────
-// `contracts/conviction-voting` emits ProposalCreated / StakeUpdated /
-// ConvictionUpdated / ProposalExecuted / ProposalCancelled / ConfigUpdated /
-// AdminChanged. Topic names overlap with the optimistic governor's, but
-// subscriptions are scoped per contract address.
+// ─── Governor factory events ──────────────────────────────────────────────────
 
-export interface ConvictionProposalCreatedEventData { proposalId: bigint; proposer: string; target: string; requestedAmount: bigint }
-export function parseConvictionProposalCreatedEvent(event: SorobanEvent): ConvictionProposalCreatedEventData | null {
-  if (event.topic[0] !== "ProposalCreated") return null;
-  const id = toBigInt(event.topic[1]);
-  if (id === null) return null;
-  const data = eventFields(event.value, ["proposer", "target", "requested_amount"]);
-  if (!data) return null;
-  if (typeof data.proposer !== "string") return null;
-  const proposer = data.proposer;
-  if (typeof data.target !== "string") return null;
-  const target = data.target;
-  const requestedAmount = toBigInt(data.requested_amount);
-  if (requestedAmount === null) return null;
-  return { proposalId: id, proposer, target, requestedAmount };
-}
-export function subscribeToConvictionProposalCreated(
-  contractAddress: string,
-  callback: (event: ConvictionProposalCreatedEventData) => void,
-  opts: SubscriptionOptions
-): () => void {
-  return createTopicSubscription(contractAddress, "ProposalCreated", (event) => {
-    const parsed = parseConvictionProposalCreatedEvent(event);
-    if (parsed) callback(parsed);
-  }, opts);
+/** Decoded `GovernorDeployed` event emitted by the governor factory. */
+export interface GovernorDeployedEventData {
+  id: bigint;
+  governor: string;
+  timelock: string;
+  tokenVotes: string;
+  governorWasm: string;
+  timelockWasm: string;
+  tokenVotesWasm: string;
+  treasury: string | null;
+  deployer: string;
+  timestamp: bigint;
 }
 
-export interface ConvictionStakeUpdatedEventData { proposalId: bigint; staker: string; amount: bigint }
-export function parseConvictionStakeUpdatedEvent(event: SorobanEvent): ConvictionStakeUpdatedEventData | null {
-  if (event.topic[0] !== "StakeUpdated") return null;
-  const id = toBigInt(event.topic[1]);
-  if (id === null) return null;
-  const data = eventFields(event.value, ["staker", "amount"]);
-  if (!data) return null;
-  if (typeof data.staker !== "string") return null;
-  const staker = data.staker;
-  const amount = toBigInt(data.amount);
-  if (amount === null) return null;
-  return { proposalId: id, staker, amount };
-}
-export function subscribeToConvictionStakeUpdated(
-  contractAddress: string,
-  callback: (event: ConvictionStakeUpdatedEventData) => void,
-  opts: SubscriptionOptions
-): () => void {
-  return createTopicSubscription(contractAddress, "StakeUpdated", (event) => {
-    const parsed = parseConvictionStakeUpdatedEvent(event);
-    if (parsed) callback(parsed);
-  }, opts);
+export function parseGovernorDeployedEvent(
+  event: SorobanEvent
+): GovernorDeployedEventData | null {
+  if (event.topic[0] !== TOPICS.governorDeployed || !isRecord(event.value)) return null;
+  const id = toBigInt(event.value.id);
+  const timestamp = toBigInt(event.value.timestamp);
+  if (id === null || timestamp === null) return null;
+
+  return {
+    id,
+    governor: String(event.value.governor ?? ""),
+    timelock: String(event.value.timelock ?? ""),
+    tokenVotes: String(event.value.token_votes ?? ""),
+    governorWasm: String(event.value.governor_wasm ?? ""),
+    timelockWasm: String(event.value.timelock_wasm ?? ""),
+    tokenVotesWasm: String(event.value.token_votes_wasm ?? ""),
+    treasury: event.value.treasury == null ? null : String(event.value.treasury),
+    deployer: String(event.value.deployer ?? ""),
+    timestamp,
+  };
 }
 
-export interface ConvictionUpdatedEventData { proposalId: bigint; conviction: bigint }
-export function parseConvictionUpdatedEvent(event: SorobanEvent): ConvictionUpdatedEventData | null {
-  if (event.topic[0] !== "ConvictionUpdated") return null;
-  const id = toBigInt(event.topic[1]);
-  if (id === null) return null;
-  const conviction = toBigInt(event.value);
-  if (conviction === null) return null;
-  return { proposalId: id, conviction };
-}
-export function subscribeToConvictionUpdated(
-  contractAddress: string,
-  callback: (event: ConvictionUpdatedEventData) => void,
-  opts: SubscriptionOptions
-): () => void {
-  return createTopicSubscription(contractAddress, "ConvictionUpdated", (event) => {
-    const parsed = parseConvictionUpdatedEvent(event);
-    if (parsed) callback(parsed);
-  }, opts);
+/** Decoded `WasmHashesUpdated` event emitted by the governor factory. */
+export interface WasmHashesUpdatedEventData {
+  governorWasm: string;
+  timelockWasm: string;
+  tokenVotesWasm: string;
+  timestamp: bigint;
 }
 
-export interface ConvictionProposalExecutedEventData { proposalId: bigint }
-export function parseConvictionProposalExecutedEvent(event: SorobanEvent): ConvictionProposalExecutedEventData | null {
-  if (event.topic[0] !== "ProposalExecuted") return null;
-  const id = toBigInt(event.topic[1]);
-  if (id === null) return null;
-  return { proposalId: id };
-}
-export function subscribeToConvictionProposalExecuted(
-  contractAddress: string,
-  callback: (event: ConvictionProposalExecutedEventData) => void,
-  opts: SubscriptionOptions
-): () => void {
-  return createTopicSubscription(contractAddress, "ProposalExecuted", (event) => {
-    const parsed = parseConvictionProposalExecutedEvent(event);
-    if (parsed) callback(parsed);
-  }, opts);
+export function parseWasmHashesUpdatedEvent(
+  event: SorobanEvent
+): WasmHashesUpdatedEventData | null {
+  if (event.topic[0] !== TOPICS.wasmHashesUpdated || !isRecord(event.value)) return null;
+  const timestamp = toBigInt(event.value.timestamp);
+  if (timestamp === null) return null;
+
+  return {
+    governorWasm: String(event.value.governor_wasm ?? ""),
+    timelockWasm: String(event.value.timelock_wasm ?? ""),
+    tokenVotesWasm: String(event.value.token_votes_wasm ?? ""),
+    timestamp,
+  };
 }
 
-export interface ConvictionProposalCancelledEventData { proposalId: bigint; caller: string }
-export function parseConvictionProposalCancelledEvent(event: SorobanEvent): ConvictionProposalCancelledEventData | null {
-  if (event.topic[0] !== "ProposalCancelled") return null;
-  const id = toBigInt(event.topic[1]);
-  if (id === null) return null;
-  // The contract publishes a bare Address (decodes to a string), not a tuple.
-  const caller = typeof event.value === "string"
-    ? event.value
-    : eventFields(event.value, ["caller"])?.caller;
-  if (typeof caller !== "string") return null;
-  return { proposalId: id, caller };
-}
-export function subscribeToConvictionProposalCancelled(
-  contractAddress: string,
-  callback: (event: ConvictionProposalCancelledEventData) => void,
-  opts: SubscriptionOptions
-): () => void {
-  return createTopicSubscription(contractAddress, "ProposalCancelled", (event) => {
-    const parsed = parseConvictionProposalCancelledEvent(event);
-    if (parsed) callback(parsed);
-  }, opts);
+/** Decoded `NativeTokenUpdated` event emitted by the governor factory. */
+export interface NativeTokenUpdatedEventData {
+  token: string;
+  timestamp: bigint;
 }
 
-export interface ConvictionConfigUpdatedEventData { admin: string; decayBps: number; maxRatioBps: number; minThresholdConviction: bigint; weightBps: number }
-export function parseConvictionConfigUpdatedEvent(event: SorobanEvent): ConvictionConfigUpdatedEventData | null {
-  if (event.topic[0] !== "ConfigUpdated") return null;
-  const data = eventFields(event.value, ["admin", "decay_bps", "max_ratio_bps", "min_threshold_conviction", "weight_bps"]);
-  if (!data) return null;
-  if (typeof data.admin !== "string") return null;
-  const admin = data.admin;
-  const decayBps = toNumber(data.decay_bps);
-  if (decayBps === null || !Number.isFinite(decayBps)) return null;
-  const maxRatioBps = toNumber(data.max_ratio_bps);
-  if (maxRatioBps === null || !Number.isFinite(maxRatioBps)) return null;
-  const minThresholdConviction = toBigInt(data.min_threshold_conviction);
-  if (minThresholdConviction === null) return null;
-  const weightBps = toNumber(data.weight_bps);
-  if (weightBps === null || !Number.isFinite(weightBps)) return null;
-  return { admin, decayBps, maxRatioBps, minThresholdConviction, weightBps };
-}
-export function subscribeToConvictionConfigUpdated(
-  contractAddress: string,
-  callback: (event: ConvictionConfigUpdatedEventData) => void,
-  opts: SubscriptionOptions
-): () => void {
-  return createTopicSubscription(contractAddress, "ConfigUpdated", (event) => {
-    const parsed = parseConvictionConfigUpdatedEvent(event);
-    if (parsed) callback(parsed);
-  }, opts);
-}
+export function parseNativeTokenUpdatedEvent(
+  event: SorobanEvent
+): NativeTokenUpdatedEventData | null {
+  if (event.topic[0] !== TOPICS.nativeTokenUpdated || !isRecord(event.value)) return null;
+  const timestamp = toBigInt(event.value.timestamp);
+  if (timestamp === null) return null;
 
-export interface ConvictionAdminChangedEventData { oldAdmin: string; newAdmin: string }
-export function parseConvictionAdminChangedEvent(event: SorobanEvent): ConvictionAdminChangedEventData | null {
-  if (event.topic[0] !== "AdminChanged") return null;
-  const data = eventFields(event.value, ["old_admin", "new_admin"]);
-  if (!data) return null;
-  if (typeof data.old_admin !== "string") return null;
-  const oldAdmin = data.old_admin;
-  if (typeof data.new_admin !== "string") return null;
-  const newAdmin = data.new_admin;
-  return { oldAdmin, newAdmin };
-}
-export function subscribeToConvictionAdminChanged(
-  contractAddress: string,
-  callback: (event: ConvictionAdminChangedEventData) => void,
-  opts: SubscriptionOptions
-): () => void {
-  return createTopicSubscription(contractAddress, "AdminChanged", (event) => {
-    const parsed = parseConvictionAdminChangedEvent(event);
-    if (parsed) callback(parsed);
-  }, opts);
+  return {
+    token: String(event.value.token ?? ""),
+    timestamp,
+  };
 }

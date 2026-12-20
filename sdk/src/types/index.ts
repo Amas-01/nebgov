@@ -457,6 +457,14 @@ export interface GovernorEntry {
   governor: string;
   timelock: string;
   token: string;
+  /** Hex-encoded WASM hash the governor contract was deployed from. */
+  governor_wasm: string;
+  /** Hex-encoded WASM hash the timelock contract was deployed from. */
+  timelock_wasm: string;
+  /** Hex-encoded WASM hash the token-votes contract was deployed from. */
+  token_votes_wasm: string;
+  /** Treasury deployed alongside the stack, if requested. */
+  treasury: string | null;
   deployer: string;
 }
 
@@ -469,6 +477,18 @@ export interface DeploySettings {
   guardian: string;
   voteType: VoteType;
   proposalGracePeriod: number;
+  /**
+   * Seconds a queued timelock operation stays executable.
+   * Defaults to 1_209_600 (14 days) when omitted.
+   */
+  executionWindow?: bigint;
+  /**
+   * Owner addresses for an optional treasury deployed alongside the stack.
+   * Requires the factory to have a treasury WASM configured.
+   */
+  treasuryOwners?: string[];
+  /** Treasury approval threshold; defaults to `treasuryOwners.length`. */
+  treasuryThreshold?: number;
 }
 
 export interface FactoryConfig {
