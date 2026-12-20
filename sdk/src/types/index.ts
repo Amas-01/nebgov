@@ -332,6 +332,13 @@ export interface ConvictionSnapshot {
   conviction: bigint;
 }
 
+/** A single stake committed to a conviction proposal. */
+export interface ConvictionStake {
+  staker: string;
+  proposalId: bigint;
+  amount: bigint;
+}
+
 /** Lifecycle state of an optimistic-governance proposal (Issue #993). */
 export type OptimisticProposalState =
   | "ChallengeWindow"

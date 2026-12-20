@@ -310,6 +310,28 @@ export class VotingRewardsClient {
     return hash;
   }
 
+  /** Sweep unclaimed rewards from a finalized epoch back into the pool. Admin-only. */
+  async sweepEpoch(admin: Keypair, epochId: bigint | number): Promise<string> {
+    const { hash } = await this.submit(
+      admin,
+      "sweep_epoch",
+      nativeToScVal(admin.publicKey(), { type: "address" }),
+      nativeToScVal(BigInt(epochId), { type: "u64" }),
+    );
+    return hash;
+  }
+
+  /** Update the epoch duration used for future epochs. Admin-only. */
+  async updateEpochDuration(admin: Keypair, newDurationLedgers: number): Promise<string> {
+    const { hash } = await this.submit(
+      admin,
+      "update_epoch_duration",
+      nativeToScVal(admin.publicKey(), { type: "address" }),
+      nativeToScVal(newDurationLedgers, { type: "u32" }),
+    );
+    return hash;
+  }
+
   /** Whether `address` has already claimed its reward for `epochId`. */
   async hasClaimed(epochId: bigint | number, address: string): Promise<boolean> {
     const raw = await this.simulate(
@@ -448,6 +470,38 @@ export class VotingRewardsClient {
     return {
       target: this.config.votingRewardsAddress!,
       fnName: "publish_epoch_root",
+      calldata: Buffer.from(args.toXDR()),
+    };
+  }
+
+  /** Encode calldata for a governance-executed `sweep_epoch` call. */
+  encodeSweepEpochCalldata(
+    adminAddress: string,
+    epochId: bigint | number,
+  ): { target: string; fnName: string; calldata: Buffer } {
+    const args = xdr.ScVal.scvVec([
+      nativeToScVal(adminAddress, { type: "address" }),
+      nativeToScVal(BigInt(epochId), { type: "u64" }),
+    ]);
+    return {
+      target: this.config.votingRewardsAddress!,
+      fnName: "sweep_epoch",
+      calldata: Buffer.from(args.toXDR()),
+    };
+  }
+
+  /** Encode calldata for a governance-executed `update_epoch_duration` call. */
+  encodeUpdateEpochDurationCalldata(
+    adminAddress: string,
+    newDurationLedgers: number,
+  ): { target: string; fnName: string; calldata: Buffer } {
+    const args = xdr.ScVal.scvVec([
+      nativeToScVal(adminAddress, { type: "address" }),
+      nativeToScVal(newDurationLedgers, { type: "u32" }),
+    ]);
+    return {
+      target: this.config.votingRewardsAddress!,
+      fnName: "update_epoch_duration",
       calldata: Buffer.from(args.toXDR()),
     };
   }

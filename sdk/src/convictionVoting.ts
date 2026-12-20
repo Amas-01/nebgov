@@ -11,6 +11,7 @@ import {
 import type {
   ConvictionProposal,
   ConvictionSnapshot,
+  ConvictionStake,
   ConvictionVotingConfig,
 } from "./types";
 import { parseConvictionVotingError } from "./errors";
@@ -71,6 +72,53 @@ export class ConvictionVotingClient {
       nativeToScVal(requestedAmount, { type: "i128" }),
     );
     return Number(scValToNative(result.returnValue!));
+  }
+
+  /** Wallet-signing variant of {@link createProposal}. */
+  async createProposalWithSign(
+    proposerPublicKey: string,
+    target: string,
+    fnName: string,
+    calldata: Buffer,
+    requestedAmount: bigint,
+    signUnsignedXdr: (xdr: string) => Promise<string>,
+  ): Promise<number> {
+    const result = await this.submitWithSign(
+      proposerPublicKey,
+      signUnsignedXdr,
+      "create_proposal",
+      nativeToScVal(proposerPublicKey, { type: "address" }),
+      nativeToScVal(target, { type: "address" }),
+      nativeToScVal(fnName, { type: "symbol" }),
+      nativeToScVal(calldata, { type: "bytes" }),
+      nativeToScVal(requestedAmount, { type: "i128" }),
+    );
+    return Number(scValToNative(result.returnValue!));
+  }
+
+  /** Cancel an unexecuted proposal as its proposer or the module admin. */
+  async cancelProposal(caller: Keypair, proposalId: number): Promise<string> {
+    return (await this.submit(
+      caller,
+      "cancel_proposal",
+      nativeToScVal(caller.publicKey(), { type: "address" }),
+      nativeToScVal(proposalId, { type: "u64" }),
+    )).hash;
+  }
+
+  /** Wallet-signing variant of {@link cancelProposal}. */
+  async cancelProposalWithSign(
+    callerPublicKey: string,
+    proposalId: number,
+    signUnsignedXdr: (xdr: string) => Promise<string>,
+  ): Promise<string> {
+    return (await this.submitWithSign(
+      callerPublicKey,
+      signUnsignedXdr,
+      "cancel_proposal",
+      nativeToScVal(callerPublicKey, { type: "address" }),
+      nativeToScVal(proposalId, { type: "u64" }),
+    )).hash;
   }
 
   async stake(staker: Keypair, proposalId: number, amount: bigint): Promise<string> {
@@ -167,6 +215,21 @@ export class ConvictionVotingClient {
       executed: Boolean(native.executed),
       cancelled: Boolean(native.cancelled),
     };
+  }
+
+  /** Return a paginated slice of current stakes for a proposal. */
+  async getStakes(proposalId: number, offset: number, limit: number): Promise<ConvictionStake[]> {
+    const native = await this.simulate(
+      "get_stakes",
+      nativeToScVal(proposalId, { type: "u64" }),
+      nativeToScVal(offset, { type: "u64" }),
+      nativeToScVal(limit, { type: "u64" }),
+    ) as Array<Record<string, unknown>>;
+    return native.map((stake) => ({
+      staker: String(stake.staker),
+      proposalId: BigInt(String(stake.proposal_id)),
+      amount: BigInt(String(stake.amount)),
+    }));
   }
 
   async getRequiredThreshold(requestedAmount: bigint): Promise<bigint> {

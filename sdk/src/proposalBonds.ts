@@ -244,6 +244,17 @@ export class ProposalBondsClient {
     return hash;
   }
 
+  /** Update the bond amount required for future locks. Admin-only. */
+  async updateBondAmount(admin: Keypair, newAmount: bigint): Promise<string> {
+    const { hash } = await this.submit(
+      admin,
+      "update_bond_amount",
+      nativeToScVal(admin.publicKey(), { type: "address" }),
+      nativeToScVal(newAmount, { type: "i128" }),
+    );
+    return hash;
+  }
+
   /**
    * Encode calldata for a `slash` action targeting this bonds contract, for
    * use as one of a governance proposal's `targets`/`fnNames`/`calldatas` —
@@ -269,6 +280,15 @@ export class ProposalBondsClient {
       nativeToScVal(proposer, { type: "address" }),
       nativeToScVal(hexToBytes32(descriptionHash), { type: "bytes" }),
       nativeToScVal(recipient, { type: "address" }),
+    ]);
+    return Buffer.from(args.toXDR());
+  }
+
+  /** Encode calldata for a governance-executed `update_bond_amount` call. */
+  encodeUpdateBondAmountCalldata(adminAddress: string, newAmount: bigint): Buffer {
+    const args = xdr.ScVal.scvVec([
+      nativeToScVal(adminAddress, { type: "address" }),
+      nativeToScVal(newAmount, { type: "i128" }),
     ]);
     return Buffer.from(args.toXDR());
   }
