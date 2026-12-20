@@ -11,6 +11,7 @@ soroban-sdk = { workspace = true }
 
 [dev-dependencies]
 soroban-sdk = { workspace = true, features = ["testutils"] }
+sorogov-treasury = { path = "../treasury" }
 
 [features]
 testutils = ["soroban-sdk/testutils"]

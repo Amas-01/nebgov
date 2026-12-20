@@ -249,10 +249,16 @@ impl TreasuryStrategiesContract {
         }
 
         let token_client = token::TokenClient::new(&env, &token);
-        token_client.transfer(&caller, &env.current_contract_address(), &amount);
-
         let balance_key = DataKey::TokenBalance(token.clone());
         let total_before: i128 = env.storage().persistent().get(&balance_key).unwrap_or(0);
+        let contract_balance = token_client.balance(&env.current_contract_address());
+        let available = contract_balance - total_before;
+        if available < amount {
+            // Pull funds from the caller when they are not already held by this
+            // contract. Supports direct callers and treasury-multisig flows where
+            // funds were transferred in a prior approved treasury transaction.
+            token_client.transfer(&caller, &env.current_contract_address(), &amount);
+        }
         let total_after = total_before + amount;
 
         let (strategy_id, strategy, mut allocation) = Self::least_allocated_active_strategy_with_room(
