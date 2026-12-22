@@ -65,6 +65,14 @@ pub const MAX_MULTIPLIER_BPS_CEILING: u32 = 200_000;
 pub const INSTANCE_TTL_THRESHOLD: u32 = 100_000;
 pub const INSTANCE_EXTEND_TTL: u32 = 300_000;
 
+/// TTL, in ledgers, that persistent entries (locks, lock history and global
+/// checkpoints) are extended to whenever they are written or read: about one
+/// year at 5-second ledgers, the same window the other NebGov contracts use.
+/// Locks run for up to `max_lock_duration`, so an entry must outlive a lock
+/// nobody touches for weeks or months; the previous 100_000 (~6 days) let an
+/// idle lock be archived long before it matured.
+pub const PERSISTENT_TTL_LEDGERS: u32 = 6_307_200;
+
 pub(crate) fn extend_instance_ttl(env: &Env) {
     env.storage()
         .instance()
@@ -90,6 +98,12 @@ impl VoteEscrowContract {
         if env.storage().instance().has(&DataKey::Admin) {
             env.panic_with_error(VoteEscrowError::AlreadyInitialized);
         }
+        Self::validate_escrow_config(
+            &env,
+            min_lock_duration,
+            max_lock_duration,
+            max_multiplier_bps,
+        );
 
         env.storage().instance().set(&DataKey::Admin, &admin);
         env.storage()
@@ -493,13 +507,14 @@ impl VoteEscrowContract {
 
     pub fn get_votes(env: Env, account: Address) -> i128 {
         extend_instance_ttl(&env);
-        let lock_opt: Option<Lock> = env
-            .storage()
-            .persistent()
-            .get(&DataKey::Lock(account));
+        let key = DataKey::Lock(account);
+        let lock_opt: Option<Lock> = env.storage().persistent().get(&key);
 
         match lock_opt {
             Some(lock) => {
+                // Reading a lock extends it, so a lock that is still being
+                // voted with is not archived before it can be withdrawn.
+                Self::refresh_persistent_ttl(&env, &key);
                 if lock.withdrawn {
                     return 0;
                 }
@@ -530,7 +545,10 @@ impl VoteEscrowContract {
         //   - ledger < start_ledger → 0
         //   - start_ledger <= ledger < end_ledger → decayed power
         if let Some(lock) = lock_opt {
-            return Self::compute_decayed_power(&env, &lock, ledger);
+            Self::refresh_persistent_ttl(&env, &DataKey::Lock(account.clone()));
+            if ledger >= lock.start_ledger && ledger < lock.end_ledger {
+                return Self::compute_decayed_power(&env, &lock, ledger);
+            }
         }
 
         // Scan only the bounded history window. The previous implementation
@@ -588,9 +606,12 @@ impl VoteEscrowContract {
 
     pub fn get_lock(env: Env, owner: Address) -> Option<Lock> {
         extend_instance_ttl(&env);
-        env.storage()
-            .persistent()
-            .get(&DataKey::Lock(owner))
+        let key = DataKey::Lock(owner);
+        let lock: Option<Lock> = env.storage().persistent().get(&key);
+        if lock.is_some() {
+            Self::refresh_persistent_ttl(&env, &key);
+        }
+        lock
     }
 
     pub fn get_lock_history(env: Env, owner: Address, offset: u32, limit: u32) -> Vec<Lock> {
@@ -631,23 +652,12 @@ impl VoteEscrowContract {
             env.panic_with_error(VoteEscrowError::Unauthorized);
         }
 
-        // Reject configurations that would permanently brick new locks or corrupt
-        // voting-power arithmetic:
-        //
-        // 1. max_lock_duration == 0 would make every duration invalid at the
-        //    `duration_ledgers > max_duration` guard in create_lock.
-        // 2. min > max inverts the valid range so the same guard can never pass.
-        // 3. max_multiplier_bps above the ceiling risks i128 overflow in the
-        //    boost calculation: amount * max_multiplier_bps / 10_000.
-        if max_lock_duration == 0 {
-            env.panic_with_error(VoteEscrowError::InvalidDuration);
-        }
-        if min_lock_duration > max_lock_duration {
-            env.panic_with_error(VoteEscrowError::InvalidDuration);
-        }
-        if max_multiplier_bps > MAX_MULTIPLIER_BPS_CEILING {
-            env.panic_with_error(VoteEscrowError::InvalidAmount);
-        }
+        Self::validate_escrow_config(
+            &env,
+            min_lock_duration,
+            max_lock_duration,
+            max_multiplier_bps,
+        );
 
         let old_min_lock_duration: u32 = env
             .storage()
@@ -686,6 +696,36 @@ impl VoteEscrowContract {
                 new_max_multiplier_bps: max_multiplier_bps,
             },
         );
+    }
+
+    /// Reject configurations that would permanently brick new locks or corrupt
+    /// voting-power arithmetic. Shared by `initialize` and
+    /// `update_escrow_config` so a contract can never start, or be moved, into
+    /// a state the other path would refuse:
+    ///
+    /// 1. `max_lock_duration == 0` would make every duration invalid at the
+    ///    `duration_ledgers > max_duration` guard in `create_lock`
+    ///    (`InvalidDuration`).
+    /// 2. `min_lock_duration > max_lock_duration` inverts the valid range so the
+    ///    same guard can never pass (`InvalidDuration`).
+    /// 3. `max_multiplier_bps` above [`MAX_MULTIPLIER_BPS_CEILING`] risks i128
+    ///    overflow in the boost calculation
+    ///    `amount * max_multiplier_bps / 10_000` (`InvalidAmount`).
+    fn validate_escrow_config(
+        env: &Env,
+        min_lock_duration: u32,
+        max_lock_duration: u32,
+        max_multiplier_bps: u32,
+    ) {
+        if max_lock_duration == 0 {
+            env.panic_with_error(VoteEscrowError::InvalidDuration);
+        }
+        if min_lock_duration > max_lock_duration {
+            env.panic_with_error(VoteEscrowError::InvalidDuration);
+        }
+        if max_multiplier_bps > MAX_MULTIPLIER_BPS_CEILING {
+            env.panic_with_error(VoteEscrowError::InvalidAmount);
+        }
     }
 
     fn compute_initial_voting_power(
@@ -763,12 +803,15 @@ impl VoteEscrowContract {
     /// Capped at [`MAX_LOCK_HISTORY_ENTRIES`] so history reads stay bounded no
     /// matter how many lock/withdraw cycles the owner has performed.
     fn retained_history_len(env: &Env, owner: &Address) -> u32 {
-        let count: u32 = env
-            .storage()
-            .persistent()
-            .get(&DataKey::LockHistoryCount(owner.clone()))
-            .unwrap_or(0);
-        count.min(MAX_LOCK_HISTORY_ENTRIES)
+        let key = DataKey::LockHistoryCount(owner.clone());
+        let count: Option<u32> = env.storage().persistent().get(&key);
+        match count {
+            Some(count) => {
+                Self::refresh_persistent_ttl(env, &key);
+                count.min(MAX_LOCK_HISTORY_ENTRIES)
+            }
+            None => 0,
+        }
     }
 
     /// Append one withdrawn lock to `owner`'s bounded history ring buffer.
@@ -783,13 +826,14 @@ impl VoteEscrowContract {
             .get(&DataKey::LockHistoryCount(owner.clone()))
             .unwrap_or(0);
         let slot = count % MAX_LOCK_HISTORY_ENTRIES;
+        let entry_key = DataKey::LockHistoryEntry(owner.clone(), slot);
+        env.storage().persistent().set(&entry_key, lock);
+        Self::refresh_persistent_ttl(env, &entry_key);
+        let count_key = DataKey::LockHistoryCount(owner.clone());
         env.storage()
             .persistent()
-            .set(&DataKey::LockHistoryEntry(owner.clone(), slot), lock);
-        env.storage().persistent().set(
-            &DataKey::LockHistoryCount(owner.clone()),
-            &count.saturating_add(1),
-        );
+            .set(&count_key, &count.saturating_add(1));
+        Self::refresh_persistent_ttl(env, &count_key);
     }
 
     /// Read the `index`-th retained history record, oldest first.
@@ -808,9 +852,12 @@ impl VoteEscrowContract {
         // Map the retained logical index through the ring buffer to a slot.
         let logical = count.saturating_sub(retained).saturating_add(index);
         let slot = logical % MAX_LOCK_HISTORY_ENTRIES;
-        env.storage()
-            .persistent()
-            .get(&DataKey::LockHistoryEntry(owner.clone(), slot))
+        let key = DataKey::LockHistoryEntry(owner.clone(), slot);
+        let entry: Option<Lock> = env.storage().persistent().get(&key);
+        if entry.is_some() {
+            Self::refresh_persistent_ttl(env, &key);
+        }
+        entry
     }
 
     /// Append `(ledger, total_locked)` as the next global checkpoint.
@@ -858,8 +905,12 @@ impl VoteEscrowContract {
             .set(&DataKey::GlobalCheckpointCount, &next);
     }
 
+    /// Extend `key` to [`PERSISTENT_TTL_LEDGERS`]. `key` must exist:
+    /// extending a missing persistent entry traps.
     fn refresh_persistent_ttl(env: &Env, key: &DataKey) {
-        env.storage().persistent().extend_ttl(key, 100_000, 100_000);
+        env.storage()
+            .persistent()
+            .extend_ttl(key, PERSISTENT_TTL_LEDGERS, PERSISTENT_TTL_LEDGERS);
     }
 
     /// Total locked at the latest checkpoint at or before `ledger`, or `0` when no

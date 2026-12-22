@@ -160,6 +160,8 @@ Provides liquidity pool functionality (see [liquidity.md](./liquidity.md)):
 - Fee management
 
 **Key Events:**
+- `PoolCreated`: Pool token pair registered
+- `PoolInitialized`: Pool initialized with its starting fee
 - `LiquidityAdded`: Liquidity provided
 - `LiquidityRemoved`: Liquidity removed
 - `Swap`: Token swap executed

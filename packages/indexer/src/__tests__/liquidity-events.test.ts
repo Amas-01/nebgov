@@ -242,6 +242,76 @@ describe("liquidity event indexing", () => {
     });
   });
 
+  it("handles PoolCreated event", async () => {
+    await run([
+      makeLiquidityEvent("e6", 90, "PoolCreated", {
+        outcome_a: 1,
+        outcome_b: 2,
+        token_a: "CTOKENA",
+        token_b: "CTOKENB",
+      }),
+    ]);
+
+    const upsert = (pool.query as jest.Mock).mock.calls.find(([sql]) =>
+      String(sql).includes("INSERT INTO liquidity_pools (outcome_a, outcome_b, token_a, token_b, created_ledger)"),
+    );
+    expect(upsert).toBeDefined();
+    expect(String(upsert![0])).toContain("ON CONFLICT (outcome_a, outcome_b) DO UPDATE");
+    expect(upsert![1]).toEqual([1, 2, "CTOKENA", "CTOKENB", 90]);
+    expect(broadcast).toHaveBeenCalledWith({
+      type: "pool_created",
+      data: {
+        outcome_a: 1,
+        outcome_b: 2,
+        token_a: "CTOKENA",
+        token_b: "CTOKENB",
+        ledger: 90,
+      },
+    });
+  });
+
+  it("handles PoolInitialized event", async () => {
+    await run([
+      makeLiquidityEvent("e7", 91, "PoolInitialized", {
+        outcome_a: 1,
+        outcome_b: 2,
+        fee_bps: 30,
+      }),
+    ]);
+
+    const upsert = (pool.query as jest.Mock).mock.calls.find(([sql]) =>
+      String(sql).includes("INSERT INTO liquidity_pools (outcome_a, outcome_b, initial_fee_bps, initialized_ledger)"),
+    );
+    expect(upsert).toBeDefined();
+    expect(String(upsert![0])).toContain("ON CONFLICT (outcome_a, outcome_b) DO UPDATE");
+    // Only the initialization columns are touched, so the token pair recorded
+    // by PoolCreated is kept whichever event arrives first.
+    expect(String(upsert![0])).not.toContain("token_a =");
+    expect(upsert![1]).toEqual([1, 2, 30, 91]);
+    expect(broadcast).toHaveBeenCalledWith({
+      type: "pool_initialized",
+      data: { outcome_a: 1, outcome_b: 2, fee_bps: 30, ledger: 91 },
+    });
+  });
+
+  it("does not index pool setup events from a non-liquidity contract", async () => {
+    await run([
+      makeLiquidityEvent(
+        "e8",
+        92,
+        "PoolCreated",
+        { outcome_a: 1, outcome_b: 2, token_a: "CTOKENA", token_b: "CTOKENB" },
+        undefined,
+        GOVERNOR,
+      ),
+    ]);
+
+    const upsert = (pool.query as jest.Mock).mock.calls.find(([sql]) =>
+      String(sql).includes("INSERT INTO liquidity_pools"),
+    );
+    expect(upsert).toBeUndefined();
+  });
+
   it("does not handle liquidity events from a non-liquidity contract", async () => {
     await run([
       makeLiquidityEvent(

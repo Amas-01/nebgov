@@ -571,6 +571,7 @@ export enum TreasuryErrorCode {
   AlreadyOwner = 32,
   ReentrantExecution = 33,
   TxExpired = 34,
+  InvalidThreshold = 35,
 
   // SDK-level codes
   SimulationFailed = 100,
@@ -616,6 +617,8 @@ const TREASURY_MESSAGES: Record<TreasuryErrorCode, string> = {
   [TreasuryErrorCode.AlreadyOwner]: "Treasury signer is already an owner",
   [TreasuryErrorCode.ReentrantExecution]: "Reentrant treasury execution is blocked",
   [TreasuryErrorCode.TxExpired]: "Treasury transaction has expired",
+  [TreasuryErrorCode.InvalidThreshold]:
+    "Treasury threshold must be between 1 and the number of owners",
   [TreasuryErrorCode.SimulationFailed]: "Simulation failed",
   [TreasuryErrorCode.TransactionFailed]: "Transaction failed",
   [TreasuryErrorCode.TransactionTimeout]: "Transaction timed out",

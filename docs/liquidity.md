@@ -62,8 +62,8 @@ All three require `caller.require_auth()` and `caller == governor`, otherwise th
 | Function | Description |
 | -------- | ----------- |
 | `initialize(governor)` | One-time setup. Stores the governor address. `governor` must authorize. Fails with `AlreadyInitialized` on a second call. |
-| `create_pool(caller, outcome_a, outcome_b, token_a, token_b)` | Registers the SEP-41 token for each outcome. `token_a` belongs to `outcome_a` and `token_b` to `outcome_b`; the contract re-orders them to match `(lo, hi)`. Fails with `AlreadyInitialized` if tokens are already registered for the pair. |
-| `initialize_pool(caller, outcome_a, outcome_b, fee_bps)` | Creates the pool with zero reserves and the starting fee, and records `PoolMetadata`. Fails with `FeeTooHigh` if `fee_bps > 1_000`, or `AlreadyInitialized` if the pool exists. |
+| `create_pool(caller, outcome_a, outcome_b, token_a, token_b)` | Registers the SEP-41 token for each outcome. `token_a` belongs to `outcome_a` and `token_b` to `outcome_b`; the contract re-orders them to match `(lo, hi)`. Fails with `AlreadyInitialized` if tokens are already registered for the pair. Emits `PoolCreated`. |
+| `initialize_pool(caller, outcome_a, outcome_b, fee_bps)` | Creates the pool with zero reserves and the starting fee, and records `PoolMetadata`. Fails with `FeeTooHigh` if `fee_bps > 1_000`, or `AlreadyInitialized` if the pool exists. Emits `PoolInitialized`. |
 | `update_pool_fee(caller, outcome_a, outcome_b, fee_bps)` | Changes the fee of an existing pool. Fails with `FeeTooHigh` or `PoolNotFound`. Emits `PoolFeeUpdated`. |
 
 ### Liquidity provision
@@ -102,6 +102,8 @@ Because reserves are stored in `(lo, hi)` order, `get_price(1, 2)` and `get_pric
 
 | Event topic | Topics | Data | Emitted by |
 | ----------- | ------ | ---- | ---------- |
+| `PoolCreated` | `("PoolCreated",)` | `PoolCreatedEvent { outcome_a, outcome_b, token_a, token_b }` | `create_pool` |
+| `PoolInitialized` | `("PoolInitialized",)` | `PoolInitializedEvent { outcome_a, outcome_b, fee_bps }` | `initialize_pool` |
 | `LiquidityAdded` | `("LiquidityAdded", provider)` | `LiquidityAddedEvent { provider, outcome_a, outcome_b, amount_a, amount_b, lp_tokens_minted }` | `add_liquidity` |
 | `LiquidityRemoved` | `("LiquidityRemoved", provider)` | `LiquidityRemovedEvent { provider, outcome_a, outcome_b, amount_a, amount_b, lp_tokens_burned }` | `remove_liquidity` |
 | `Swap` | `("Swap", trader)` | `SwapEvent { trader, outcome_in, outcome_out, amount_in, amount_out, fee }` | `swap` |
@@ -109,6 +111,7 @@ Because reserves are stored in `(lo, hi)` order, `get_price(1, 2)` and `get_pric
 
 Notes:
 
+- `PoolCreated` and `PoolInitialized` report the outcomes in **normalized** `(lo, hi)` order; in `PoolCreated`, `token_a` is the token for `outcome_a` and `token_b` the token for `outcome_b` after that re-ordering. Neither carries an indexed address topic. A pool is ready for `add_liquidity` once both have been emitted for its pair.
 - `LiquidityAdded` and `LiquidityRemoved` report `outcome_a`/`outcome_b` and the amounts in **normalized** `(lo, hi)` order, even if the caller passed the pair reversed.
 - `Swap` reports the outcomes in the direction the trader requested. `amount_out` is net of `fee`.
 - `PoolFeeUpdated` has no indexed address topic.

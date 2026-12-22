@@ -259,15 +259,22 @@ impl TreasuryStrategiesContract {
             // funds were transferred in a prior approved treasury transaction.
             token_client.transfer(&caller, &env.current_contract_address(), &amount);
         }
-        let total_after = total_before + amount;
+        let total_after = total_before
+            .checked_add(amount)
+            .unwrap_or_else(|| env.panic_with_error(TreasuryStrategiesError::InvalidAmount));
 
-        let (strategy_id, strategy, mut allocation) = Self::least_allocated_active_strategy_with_room(
-            &env,
-            &token,
-            amount,
-            total_after,
-        )
-        .unwrap_or_else(|e| env.panic_with_error(e));
+        // Caps are a share of the treasury's funds in this token: what the
+        // treasury still holds plus the principal already placed in strategies
+        // (this deposit included). Measuring against strategy principal alone
+        // made a lone strategy below 10_000 bps reject every deposit.
+        let treasury_funds = token_client
+            .balance(&caller)
+            .checked_add(total_after)
+            .unwrap_or_else(|| env.panic_with_error(TreasuryStrategiesError::InvalidAmount));
+
+        let (strategy_id, strategy, mut allocation) =
+            Self::least_allocated_active_strategy_with_room(&env, &token, amount, treasury_funds)
+                .unwrap_or_else(|e| env.panic_with_error(e));
 
         let new_alloc_amount = allocation.amount + amount;
 
@@ -468,11 +475,23 @@ impl TreasuryStrategiesContract {
         total
     }
 
+    /// `max_allocation_bps` of `treasury_funds`, computed without the
+    /// `bps * funds` product so it cannot overflow for any `i128` balance.
+    fn allocation_cap(treasury_funds: i128, max_allocation_bps: u32) -> i128 {
+        let bps = max_allocation_bps as i128;
+        (treasury_funds / BPS_DENOMINATOR) * bps
+            + (treasury_funds % BPS_DENOMINATOR) * bps / BPS_DENOMINATOR
+    }
+
+    /// Pick the active strategy for `token` with the lowest allocation that
+    /// can take `amount` without exceeding its cap, where each cap is
+    /// `max_allocation_bps` of `treasury_funds` (the treasury's balance plus
+    /// principal in strategies after this deposit).
     fn least_allocated_active_strategy_with_room(
         env: &Env,
         token: &Address,
         amount: i128,
-        total_after: i128,
+        treasury_funds: i128,
     ) -> Result<(u64, Strategy, Allocation), TreasuryStrategiesError> {
         let ids: Vec<u64> = env
             .storage()
@@ -507,7 +526,7 @@ impl TreasuryStrategiesContract {
                     deposited_ledger: 0,
                 });
 
-            let cap = (strategy.max_allocation_bps as i128 * total_after) / BPS_DENOMINATOR;
+            let cap = Self::allocation_cap(treasury_funds, strategy.max_allocation_bps);
             if allocation.amount + amount > cap {
                 continue;
             }

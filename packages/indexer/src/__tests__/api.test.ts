@@ -379,6 +379,36 @@ describe("GET /proposals with cursor pagination", () => {
       expect((await request(app).get("/liquidity/swaps")).body.data).toEqual(swaps);
       expect((await request(app).get("/liquidity/fee-updates")).body.data).toEqual(fees);
     });
+
+    it("lists indexed pools in outcome order", async () => {
+      const pools = [
+        {
+          outcome_a: 1,
+          outcome_b: 2,
+          token_a: "CTOKENA",
+          token_b: "CTOKENB",
+          created_ledger: 90,
+          initial_fee_bps: 30,
+          initialized_ledger: 91,
+        },
+      ];
+      (mockPool.query as jest.Mock).mockResolvedValueOnce({ rows: pools });
+
+      const response = await request(app).get("/liquidity/pools?limit=10&offset=0");
+
+      expect(response.status).toBe(200);
+      expect(response.body.data).toEqual(pools);
+      expect(response.body.pagination).toEqual({ limit: 10, offset: 0, hasMore: false });
+      expect(mockPool.query).toHaveBeenCalledWith(
+        expect.stringContaining("FROM liquidity_pools ORDER BY outcome_a ASC, outcome_b ASC"),
+        [10, 0],
+      );
+    });
+
+    it("rejects invalid pool pagination", async () => {
+      const response = await request(app).get("/liquidity/pools?limit=abc");
+      expect(response.status).toBe(400);
+    });
   });
 
   describe("GET /delegates/:address/history (paginated, issue #921)", () => {

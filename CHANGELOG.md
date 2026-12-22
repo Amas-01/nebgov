@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Liquidity: `create_pool` emits `PoolCreated(outcome_a, outcome_b, token_a, token_b)` and `initialize_pool` emits `PoolInitialized(outcome_a, outcome_b, fee_bps)`, both with outcomes in normalized order. The SDK adds `parsePoolCreatedEvent` / `parsePoolInitializedEvent` and `subscribeToPoolCreated` / `subscribeToPoolInitialized`; the indexer stores pools in `liquidity_pools` (migration 037), broadcasts `pool_created` / `pool_initialized`, and serves them at `GET /liquidity/pools` (#1772)
 - Treasury: reference documentation for the multisig lifecycle, spending caps,
   batch transfers, ownership changes, slashing, upgrades, and budget streams;
   plus fuzz targets for guardian-council and treasury-strategies. (#1869, #1871, #1872)
@@ -66,6 +67,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Build: `main` compiles again for every contract library and for the governor, governor-factory, liquidity and treasury-strategies test modules: add the `TreasuryError::InvalidThreshold` variant that `initialize` already used (code 35, mirrored in the SDK), add missing `&env` borrows in governor and token-votes-wrapper, and fix trait imports, typed-error comparisons and a moved value in those tests
+- Treasury Strategies: `max_allocation_bps` caps are measured against the treasury's funds in the token (its balance plus principal already in strategies, this deposit included) instead of strategy principal alone, so a single strategy below 10,000 bps accepts deposits, including the first. Caps can only grow under the new base, so no deposit that used to succeed is now rejected (#1762)
+- Vote Escrow: locks, lock history and global checkpoints are extended to `PERSISTENT_TTL_LEDGERS` (6,307,200 ledgers, ~1 year) instead of 100,000 (~6 days), and `get_votes`, `get_past_votes` and `get_lock` extend the entries they read, so an idle lock is no longer archived before it matures (#1770)
+- Vote Escrow: `initialize` rejects `max_lock_duration == 0`, `min_lock_duration > max_lock_duration` and `max_multiplier_bps` above the ceiling, sharing one validation helper with `update_escrow_config` (#1771)
 - Optimistic Governor: cancelling an objected proposal no longer refunds its bond, so the anti-spam bond is actually at risk (#1539)
 - Treasury Streams: a stream that pays its last whole interval is removed from `get_active_streams`, and the backend executor skips completed streams (#1542)
 - Voting Rewards: `publish_epoch_root` finalizes the epoch even when `total_reward_amount` is 0, so an empty epoch's root can't be overwritten (#1545)

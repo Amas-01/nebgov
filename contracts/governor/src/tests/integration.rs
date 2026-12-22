@@ -303,7 +303,7 @@ fn test_full_proposal_lifecycle() {
     fn_names.push_back(fn_name);
 
     let mut calldatas = soroban_sdk::Vec::new(&env);
-    calldatas.push_back(calldata);
+    calldatas.push_back(calldata.clone());
 
     // Ledger starts at 0; start_ledger = 0 + 10 = 10, end_ledger = 0 + 30.
     let description_hash = env

@@ -1911,11 +1911,31 @@ export interface LiquidityAddedEventData { provider: string; outcomeA: number; o
 export interface LiquidityRemovedEventData { provider: string; outcomeA: number; outcomeB: number; amountA: bigint; amountB: bigint; lpTokensBurned: bigint }
 export interface SwapEventData { trader: string; outcomeIn: number; outcomeOut: number; amountIn: bigint; amountOut: bigint; fee: bigint }
 export interface PoolFeeUpdatedEventData { outcomeA: number; outcomeB: number; oldFeeBps: number; newFeeBps: number }
+/** `create_pool` registered a pool's token pair. Outcomes are normalized (`outcomeA < outcomeB`); `tokenA` backs `outcomeA`, `tokenB` backs `outcomeB`. */
+export interface PoolCreatedEventData { outcomeA: number; outcomeB: number; tokenA: string; tokenB: string }
+/** `initialize_pool` created a pool with zero reserves and its starting fee. Outcomes are normalized (`outcomeA < outcomeB`). */
+export interface PoolInitializedEventData { outcomeA: number; outcomeB: number; feeBps: number }
 function parseLiquidityRecord(event: SorobanEvent, topic: string): EventRecord | null { return event.topic[0] === topic && isRecord(event.value) ? event.value : null; }
 export function parseLiquidityAddedEvent(event: SorobanEvent): LiquidityAddedEventData | null { const r = parseLiquidityRecord(event, "LiquidityAdded"); if (!r) return null; const outcomeA=toNumber(r.outcome_a), outcomeB=toNumber(r.outcome_b), amountA=toBigInt(r.amount_a), amountB=toBigInt(r.amount_b), lpTokensMinted=toBigInt(r.lp_tokens_minted); return outcomeA===null||outcomeB===null||amountA===null||amountB===null||lpTokensMinted===null?null:{provider:String(r.provider??event.topic[1]??""),outcomeA,outcomeB,amountA,amountB,lpTokensMinted}; }
 export function parseLiquidityRemovedEvent(event: SorobanEvent): LiquidityRemovedEventData | null { const r = parseLiquidityRecord(event, "LiquidityRemoved"); if (!r) return null; const outcomeA=toNumber(r.outcome_a), outcomeB=toNumber(r.outcome_b), amountA=toBigInt(r.amount_a), amountB=toBigInt(r.amount_b), lpTokensBurned=toBigInt(r.lp_tokens_burned); return outcomeA===null||outcomeB===null||amountA===null||amountB===null||lpTokensBurned===null?null:{provider:String(r.provider??event.topic[1]??""),outcomeA,outcomeB,amountA,amountB,lpTokensBurned}; }
 export function parseSwapEvent(event: SorobanEvent): SwapEventData | null { const r=parseLiquidityRecord(event,"Swap"); if(!r)return null; const outcomeIn=toNumber(r.outcome_in),outcomeOut=toNumber(r.outcome_out),amountIn=toBigInt(r.amount_in),amountOut=toBigInt(r.amount_out),fee=toBigInt(r.fee); return outcomeIn===null||outcomeOut===null||amountIn===null||amountOut===null||fee===null?null:{trader:String(r.trader??event.topic[1]??""),outcomeIn,outcomeOut,amountIn,amountOut,fee}; }
 export function parsePoolFeeUpdatedEvent(event: SorobanEvent): PoolFeeUpdatedEventData | null { const r=parseLiquidityRecord(event,"PoolFeeUpdated"); if(!r)return null; const outcomeA=toNumber(r.outcome_a),outcomeB=toNumber(r.outcome_b),oldFeeBps=toNumber(r.old_fee_bps),newFeeBps=toNumber(r.new_fee_bps); return outcomeA===null||outcomeB===null||oldFeeBps===null||newFeeBps===null?null:{outcomeA,outcomeB,oldFeeBps,newFeeBps}; }
+export function parsePoolCreatedEvent(event: SorobanEvent): PoolCreatedEventData | null {
+  const r = parseLiquidityRecord(event, "PoolCreated");
+  if (!r) return null;
+  const outcomeA = toNumber(r.outcome_a), outcomeB = toNumber(r.outcome_b);
+  if (outcomeA === null || outcomeB === null) return null;
+  if (typeof r.token_a !== "string" || typeof r.token_b !== "string") return null;
+  return { outcomeA, outcomeB, tokenA: r.token_a, tokenB: r.token_b };
+}
+export function parsePoolInitializedEvent(event: SorobanEvent): PoolInitializedEventData | null {
+  const r = parseLiquidityRecord(event, "PoolInitialized");
+  if (!r) return null;
+  const outcomeA = toNumber(r.outcome_a), outcomeB = toNumber(r.outcome_b), feeBps = toNumber(r.fee_bps);
+  return outcomeA === null || outcomeB === null || feeBps === null ? null : { outcomeA, outcomeB, feeBps };
+}
+export const subscribeToPoolCreated = (a:string,c:(e:SorobanEvent)=>void,o:SubscriptionOptions) => createTopicSubscription(a,"PoolCreated",c,o);
+export const subscribeToPoolInitialized = (a:string,c:(e:SorobanEvent)=>void,o:SubscriptionOptions) => createTopicSubscription(a,"PoolInitialized",c,o);
 export const subscribeToLiquidityAdded = (a:string,c:(e:SorobanEvent)=>void,o:SubscriptionOptions) => createTopicSubscription(a,"LiquidityAdded",c,o);
 export const subscribeToLiquidityRemoved = (a:string,c:(e:SorobanEvent)=>void,o:SubscriptionOptions) => createTopicSubscription(a,"LiquidityRemoved",c,o);
 export const subscribeToSwap = (a:string,c:(e:SorobanEvent)=>void,o:SubscriptionOptions) => createTopicSubscription(a,"Swap",c,o);

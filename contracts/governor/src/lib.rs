@@ -2287,7 +2287,7 @@ impl GovernorContract {
         env.storage()
             .instance()
             .set(&DataKey::VotingStrategy, &strategy);
-        events::emit_voting_strategy_updated(env, &strategy);
+        events::emit_voting_strategy_updated(&env, &strategy);
     }
 
     pub fn update_oracle(
@@ -2316,7 +2316,7 @@ impl GovernorContract {
                 .set(&DataKey::ReflectorOracle, addr),
             None => env.storage().instance().remove(&DataKey::ReflectorOracle),
         }
-        events::emit_oracle_updated(env, oracle, min_quorum_usd, use_dynamic);
+        events::emit_oracle_updated(&env, oracle, min_quorum_usd, use_dynamic);
     }
 
     fn checked_add(env: &Env, lhs: i128, rhs: i128) -> i128 {

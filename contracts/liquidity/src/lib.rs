@@ -132,6 +132,9 @@ impl LiquidityContract {
     }
 
     /// Register a new pool's token addresses. Must be called once before adding liquidity.
+    ///
+    /// Emits `PoolCreated` with the outcomes in ascending order and each
+    /// outcome's token.
     pub fn create_pool(
         env: Env,
         caller: Address,
@@ -158,13 +161,15 @@ impl LiquidityContract {
         }
         env.storage()
             .persistent()
-            .set(&tokens_key, &(tok_lo, tok_hi));
+            .set(&tokens_key, &(tok_lo.clone(), tok_hi.clone()));
+        emit_pool_created(&env, lo, hi, &tok_lo, &tok_hi);
     }
 
     /// Initialize an explicitly approved pool with its starting fee.
     ///
     /// Token addresses are registered separately with `create_pool`; both steps
     /// are governor-gated, and `add_liquidity` requires both records to exist.
+    /// Emits `PoolInitialized` with the outcomes in ascending order.
     pub fn initialize_pool(
         env: Env,
         caller: Address,
@@ -204,6 +209,13 @@ impl LiquidityContract {
             .persistent()
             .set(&metadata_key, &metadata);
         env.storage().persistent().extend_ttl(&metadata_key, TTL_LEDGERS, TTL_LEDGERS);
+
+        let (lo, hi) = if outcome_a <= outcome_b {
+            (outcome_a, outcome_b)
+        } else {
+            (outcome_b, outcome_a)
+        };
+        emit_pool_initialized(&env, lo, hi, fee_bps);
     }
 
     /// Add liquidity to a pool and mint LP shares.

@@ -16,6 +16,8 @@ export type WsEventType =
   | "liquidity_removed"
   | "swap"
   | "pool_fee_updated"
+  | "pool_created"
+  | "pool_initialized"
   | "draft_created"
   | "co_sponsored"
   | "co_sponsorship_withdrawn"

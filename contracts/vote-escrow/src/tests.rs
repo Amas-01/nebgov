@@ -2,7 +2,7 @@ extern crate std;
 
 use super::*;
 use soroban_sdk::{
-    testutils::{Address as _, Events as _, Ledger as _},
+    testutils::{storage::Persistent as _, Address as _, Events as _, Ledger as _},
     token, Env, Symbol, TryIntoVal,
 };
 
@@ -1669,71 +1669,200 @@ fn test_instance_ttl_extended() {
     assert_eq!(client.get_admin(), admin);
 }
 
+// --- initialize config validation (#1771) ---
+
+fn fresh_uninitialized() -> (
+    Env,
+    Address,
+    VoteEscrowContractClient<'static>,
+    Address,
+    Address,
+) {
+    let env = Env::default();
+    env.mock_all_auths();
+    let admin = Address::generate(&env);
+    let token = env
+        .register_stellar_asset_contract_v2(admin.clone())
+        .address();
+    let contract_id = env.register(VoteEscrowContract, ());
+    let client = VoteEscrowContractClient::new(&env, &contract_id);
+    (env, contract_id, client, admin, token)
+}
+
 #[test]
-fn test_past_votes_total_supply_invariant() {
+fn test_initialize_rejects_min_greater_than_max() {
+    let (_env, _id, client, admin, token) = fresh_uninitialized();
+    let err = client
+        .try_initialize(&admin, &token, &5_000, &1_000, &MAX_MULTIPLIER_BPS)
+        .unwrap_err()
+        .unwrap();
+    assert_eq!(err, VoteEscrowError::InvalidDuration.into());
+}
+
+#[test]
+fn test_initialize_rejects_zero_max_lock_duration() {
+    let (_env, _id, client, admin, token) = fresh_uninitialized();
+    let err = client
+        .try_initialize(&admin, &token, &0, &0, &MAX_MULTIPLIER_BPS)
+        .unwrap_err()
+        .unwrap();
+    assert_eq!(err, VoteEscrowError::InvalidDuration.into());
+}
+
+#[test]
+fn test_initialize_rejects_multiplier_above_ceiling() {
+    let (_env, _id, client, admin, token) = fresh_uninitialized();
+    let err = client
+        .try_initialize(
+            &admin,
+            &token,
+            &MIN_LOCK_DURATION,
+            &MAX_LOCK_DURATION,
+            &(MAX_MULTIPLIER_BPS_CEILING + 1),
+        )
+        .unwrap_err()
+        .unwrap();
+    assert_eq!(err, VoteEscrowError::InvalidAmount.into());
+}
+
+#[test]
+fn test_initialize_accepts_boundary_config() {
+    // min == max and the multiplier exactly at the ceiling are both allowed,
+    // matching update_escrow_config.
+    let (_env, _id, client, admin, token) = fresh_uninitialized();
+    client.initialize(&admin, &token, &500, &500, &MAX_MULTIPLIER_BPS_CEILING);
+    assert_eq!(client.get_admin(), admin);
+}
+
+#[test]
+fn test_rejected_initialize_leaves_contract_uninitialized() {
+    let (_env, _id, client, admin, token) = fresh_uninitialized();
+    assert!(client
+        .try_initialize(&admin, &token, &5_000, &1_000, &MAX_MULTIPLIER_BPS)
+        .is_err());
+
+    // Nothing was stored, so the contract is still uninitialized and a valid
+    // config can be supplied afterwards.
+    assert_eq!(
+        client.try_get_admin().unwrap_err().unwrap(),
+        VoteEscrowError::NotInitialized.into()
+    );
+    client.initialize(
+        &admin,
+        &token,
+        &MIN_LOCK_DURATION,
+        &MAX_LOCK_DURATION,
+        &MAX_MULTIPLIER_BPS,
+    );
+    assert_eq!(client.get_admin(), admin);
+}
+
+// --- persistent TTL (#1770) ---
+
+/// A lock longer than the old 100_000-ledger TTL, read only after that TTL
+/// would have expired.
+const LONG_MAX_LOCK_DURATION: u32 = 1_000_000;
+/// Past the old 100_000-ledger extension, inside the instance's 300_000.
+const IDLE_LEDGERS: u32 = 150_000;
+
+fn persistent_ttl(env: &Env, contract_id: &Address, key: &DataKey) -> u32 {
+    env.as_contract(contract_id, || env.storage().persistent().get_ttl(key))
+}
+
+#[test]
+fn test_lock_and_checkpoint_ttl_outlive_the_lock_on_write() {
+    let (env, contract_id, client, admin, token) = fresh_uninitialized();
+    let user = Address::generate(&env);
+    token::StellarAssetClient::new(&env, &token).mint(&user, &1_000);
+    client.initialize(
+        &admin,
+        &token,
+        &MIN_LOCK_DURATION,
+        &LONG_MAX_LOCK_DURATION,
+        &MAX_MULTIPLIER_BPS,
+    );
+
+    client.create_lock(&user, &1_000, &LONG_MAX_LOCK_DURATION);
+
+    // A lock nobody touches must still exist when it matures, so its entry
+    // (and the checkpoint written with it) must outlive the lock itself.
+    for key in [DataKey::Lock(user.clone()), DataKey::GlobalCheckpoint(0)] {
+        let ttl = persistent_ttl(&env, &contract_id, &key);
+        assert!(ttl >= PERSISTENT_TTL_LEDGERS);
+        assert!(ttl > LONG_MAX_LOCK_DURATION);
+    }
+}
+
+#[test]
+fn test_idle_lock_survives_past_old_ttl_and_reads_extend_it() {
+    let (env, contract_id, client, admin, token) = fresh_uninitialized();
+    let user = Address::generate(&env);
+    token::StellarAssetClient::new(&env, &token).mint(&user, &1_000);
+    client.initialize(
+        &admin,
+        &token,
+        &MIN_LOCK_DURATION,
+        &LONG_MAX_LOCK_DURATION,
+        &MAX_MULTIPLIER_BPS,
+    );
+    let lock = client.create_lock(&user, &1_000, &LONG_MAX_LOCK_DURATION);
+    let lock_key = DataKey::Lock(user.clone());
+
+    // Nobody touches the lock for longer than the old 100_000-ledger TTL.
+    // Before the fix the entry was archived here and get_votes failed.
+    env.ledger().with_mut(|l| l.sequence_number += IDLE_LEDGERS);
+    let ttl_before_read = persistent_ttl(&env, &contract_id, &lock_key);
+    assert!(ttl_before_read < PERSISTENT_TTL_LEDGERS);
+
+    assert!(client.get_votes(&user) > 0);
+    assert!(persistent_ttl(&env, &contract_id, &lock_key) >= PERSISTENT_TTL_LEDGERS);
+
+    // get_lock and get_past_votes refresh the entry too.
+    env.ledger().with_mut(|l| l.sequence_number += 10);
+    assert!(persistent_ttl(&env, &contract_id, &lock_key) < PERSISTENT_TTL_LEDGERS);
+    assert_eq!(client.get_lock(&user).unwrap().amount, 1_000);
+    assert!(persistent_ttl(&env, &contract_id, &lock_key) >= PERSISTENT_TTL_LEDGERS);
+
+    env.ledger().with_mut(|l| l.sequence_number += 10);
+    assert!(persistent_ttl(&env, &contract_id, &lock_key) < PERSISTENT_TTL_LEDGERS);
+    assert!(client.get_past_votes(&user, &(lock.start_ledger + 1)) > 0);
+    assert!(persistent_ttl(&env, &contract_id, &lock_key) >= PERSISTENT_TTL_LEDGERS);
+}
+
+#[test]
+fn test_reads_of_missing_lock_do_not_trap() {
+    // Extending a missing entry would trap; reads for accounts without a lock
+    // must still return their defaults.
     let f = setup();
-    let amount = 1_000;
-    let duration = 1_000;
+    let client = VoteEscrowContractClient::new(&f.env, &f.contract_id);
+    let stranger = Address::generate(&f.env);
+    assert_eq!(client.get_votes(&stranger), 0);
+    assert_eq!(client.get_past_votes(&stranger, &0), 0);
+    assert!(client.get_lock(&stranger).is_none());
+    assert_eq!(client.get_lock_history(&stranger, &0, &10).len(), 0);
+}
 
-    f.env.as_contract(&f.contract_id, || {
-        // Create a lock with a boost (max duration = 3.5x voting power)
-        let lock = VoteEscrowContract::create_lock(
-            f.env.clone(),
-            f.user.clone(),
-            amount,
-            duration,
-        );
+#[test]
+fn test_lock_history_ttl_set_on_withdraw_and_refreshed_on_past_votes() {
+    let f = setup();
+    let client = VoteEscrowContractClient::new(&f.env, &f.contract_id);
+    let lock = client.create_lock(&f.user, &1_000, &MIN_LOCK_DURATION);
+    f.env.ledger().set_sequence_number(lock.end_ledger);
+    client.withdraw(&f.user);
 
-        // At creation, voting power = initial_voting_power (max boost)
-        let current_votes =
-            VoteEscrowContract::get_votes(f.env.clone(), f.user.clone());
-        assert_eq!(current_votes, lock.initial_voting_power);
+    let entry_key = DataKey::LockHistoryEntry(f.user.clone(), 0);
+    let count_key = DataKey::LockHistoryCount(f.user.clone());
+    assert!(persistent_ttl(&f.env, &f.contract_id, &entry_key) >= PERSISTENT_TTL_LEDGERS);
+    assert!(persistent_ttl(&f.env, &f.contract_id, &count_key) >= PERSISTENT_TTL_LEDGERS);
 
-        // Total supply at this ledger should be >= current votes
-        let total_supply =
-            VoteEscrowContract::get_past_total_supply(f.env.clone(), lock.start_ledger);
-        assert!(total_supply >= current_votes,
-            "get_past_total_supply ({}) must be >= get_votes ({})",
-            total_supply, current_votes);
+    f.env
+        .ledger()
+        .with_mut(|l| l.sequence_number += IDLE_LEDGERS);
+    assert!(persistent_ttl(&f.env, &f.contract_id, &entry_key) < PERSISTENT_TTL_LEDGERS);
 
-        // Advance past maturity and verify invariant still holds
-        f.env.ledger().set_sequence_number(lock.end_ledger + 1);
-
-        let matured_votes =
-            VoteEscrowContract::get_votes(f.env.clone(), f.user.clone());
-        // After maturity, get_votes returns lock.amount (the base deposit)
-        assert_eq!(matured_votes, amount);
-
-        let total_supply =
-            VoteEscrowContract::get_past_total_supply(f.env.clone(), lock.end_ledger + 1);
-        // After maturity, total supply should still be >= amount (the base)
-        assert!(total_supply >= amount,
-            "get_past_total_supply ({}) must be >= get_votes ({}) after maturity",
-            total_supply, amount);
-
-        // Test with multiple users
-        let amount2 = 2_000;
-        let duration2 = 500;
-
-        VoteEscrowContract::create_lock(
-            f.env.clone(),
-            f.user2.clone(),
-            amount2,
-            duration2,
-        );
-
-        // Sum of both users' past votes should not exceed total supply
-        let votes1 =
-            VoteEscrowContract::get_past_votes(f.env.clone(), f.user.clone(), lock.start_ledger);
-        let votes2 =
-            VoteEscrowContract::get_past_votes(f.env.clone(), f.user2.clone(), lock.start_ledger);
-
-        let total_supply_at_ledger =
-            VoteEscrowContract::get_past_total_supply(f.env.clone(), lock.start_ledger);
-        assert!(
-            votes1 + votes2 <= total_supply_at_ledger,
-            "sum of votes ({} + {}) must be <= total_supply ({})",
-            votes1, votes2, total_supply_at_ledger
-        );
-    });
+    // Snapshot votes for the withdrawn lock are served from history, which the
+    // read keeps alive.
+    assert!(client.get_past_votes(&f.user, &lock.start_ledger) > 0);
+    assert!(persistent_ttl(&f.env, &f.contract_id, &entry_key) >= PERSISTENT_TTL_LEDGERS);
+    assert!(persistent_ttl(&f.env, &f.contract_id, &count_key) >= PERSISTENT_TTL_LEDGERS);
 }

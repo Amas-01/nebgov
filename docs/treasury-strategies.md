@@ -44,11 +44,31 @@ Access is split by role:
 | `claim_withdrawal`                   | permissionless, after cooldown   |
 
 **Allocation caps.** Each strategy has a `max_allocation_bps` (out of
-`10_000`) capping how much of a token's total deposited value it may hold.
+`10_000`) capping how much of the treasury's funds in its token it may hold.
+At deposit time the treasury's funds are measured as:
+
+```
+treasury_funds = token.balance(treasury) + principal in strategies (this deposit included)
+cap            = max_allocation_bps * treasury_funds / 10_000
+```
+
 `deposit` routes new funds to the active strategy with the lowest current
-allocation for that token, and rejects the deposit
-(`AllocationCapExceeded`) if it would push that strategy's allocation above
-`max_allocation_bps * total_deposited / 10_000`.
+allocation for that token among those that stay within their cap, and rejects
+the deposit (`AllocationCapExceeded`) when none does.
+
+Both terms are read on-chain, so the base is the same whether the treasury
+transfers the tokens inside `deposit` or moved them to this contract in an
+earlier multisig transaction. Because the base includes what the treasury
+still holds, the cap works with a single strategy and on the first deposit:
+with one 5,000 bps strategy and a treasury holding 1,000,000, deposits are
+accepted until that strategy holds 500,000. With several strategies, each is
+capped independently against the same base, so two 3,000 bps strategies can
+hold at most 300,000 each (60% of the treasury) in total.
+
+Caps are checked only when funds are deposited. Later movements of the
+treasury's balance (spending, new income) or adapter yield do not force
+existing allocations back under the cap; they only change how much room the
+next deposit has.
 
 **Withdrawal cooldowns.** `request_withdrawal` (treasury-only) reserves an
 amount from a strategy's allocation and records a `claimable_ledger` equal to

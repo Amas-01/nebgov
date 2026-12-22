@@ -270,11 +270,13 @@ export { streamEvents } from "./streamEvents";
 export type { IndexerEvent, WsEventType, StreamEventsOptions, UnsubscribeFn } from "./streamEvents";
 export {
   parseLiquidityAddedEvent, parseLiquidityRemovedEvent, parseSwapEvent, parsePoolFeeUpdatedEvent,
+  parsePoolCreatedEvent, parsePoolInitializedEvent,
   subscribeToLiquidityAdded, subscribeToLiquidityRemoved, subscribeToSwap, subscribeToPoolFeeUpdated,
+  subscribeToPoolCreated, subscribeToPoolInitialized,
   parseEpochSweptEvent, parseAdminSetEvent, parseEpochDurationUpdatedEvent, parseEscrowConfigUpdatedEvent,
   subscribeToEpochSwept, subscribeToAdminSet, subscribeToEpochDurationUpdated, subscribeToEscrowConfigUpdated,
 } from "./events";
-export type { LiquidityAddedEventData, LiquidityRemovedEventData, SwapEventData, PoolFeeUpdatedEventData, EpochSweptEventData, AdminSetEventData, EpochDurationUpdatedEventData, EscrowConfigUpdatedEventData } from "./events";
+export type { LiquidityAddedEventData, LiquidityRemovedEventData, SwapEventData, PoolFeeUpdatedEventData, PoolCreatedEventData, PoolInitializedEventData, EpochSweptEventData, AdminSetEventData, EpochDurationUpdatedEventData, EscrowConfigUpdatedEventData } from "./events";
 export { AmendmentsClient } from "./amendments";
 export type { ProposalAmendment, AmendmentInput, JsonMergePatch } from "./amendments";
 

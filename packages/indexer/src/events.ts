@@ -336,6 +336,12 @@ export async function processEvents(
             case "PoolFeeUpdated":
               await handlePoolFeeUpdated(event, topics);
               break;
+            case "PoolCreated":
+              await handlePoolCreated(event, topics);
+              break;
+            case "PoolInitialized":
+              await handlePoolInitialized(event, topics);
+              break;
             default:
               break;
           }
@@ -2966,6 +2972,69 @@ async function handlePoolFeeUpdated(
       outcome_b: outcomeB,
       old_fee_bps: oldFeeBps,
       new_fee_bps: newFeeBps,
+      ledger: event.ledger,
+    },
+  });
+}
+
+// PoolCreated and PoolInitialized carry the pair in normalized order
+// (outcome_a < outcome_b). The contract accepts create_pool and
+// initialize_pool in either order, so each handler upserts only its own
+// columns of the pool's row.
+async function handlePoolCreated(
+  event: SorobanRpc.Api.EventResponse,
+  _topics: unknown[],
+): Promise<void> {
+  const data = scValToNative(event.value) as Record<string, unknown>;
+  const outcomeA = Number(data.outcome_a);
+  const outcomeB = Number(data.outcome_b);
+  const tokenA = String(data.token_a);
+  const tokenB = String(data.token_b);
+  await pool.query(
+    `INSERT INTO liquidity_pools (outcome_a, outcome_b, token_a, token_b, created_ledger)
+     VALUES ($1, $2, $3, $4, $5)
+     ON CONFLICT (outcome_a, outcome_b) DO UPDATE SET
+       token_a = EXCLUDED.token_a,
+       token_b = EXCLUDED.token_b,
+       created_ledger = EXCLUDED.created_ledger,
+       updated_at = NOW()`,
+    [outcomeA, outcomeB, tokenA, tokenB, event.ledger],
+  );
+  broadcast({
+    type: "pool_created",
+    data: {
+      outcome_a: outcomeA,
+      outcome_b: outcomeB,
+      token_a: tokenA,
+      token_b: tokenB,
+      ledger: event.ledger,
+    },
+  });
+}
+
+async function handlePoolInitialized(
+  event: SorobanRpc.Api.EventResponse,
+  _topics: unknown[],
+): Promise<void> {
+  const data = scValToNative(event.value) as Record<string, unknown>;
+  const outcomeA = Number(data.outcome_a);
+  const outcomeB = Number(data.outcome_b);
+  const feeBps = Number(data.fee_bps);
+  await pool.query(
+    `INSERT INTO liquidity_pools (outcome_a, outcome_b, initial_fee_bps, initialized_ledger)
+     VALUES ($1, $2, $3, $4)
+     ON CONFLICT (outcome_a, outcome_b) DO UPDATE SET
+       initial_fee_bps = EXCLUDED.initial_fee_bps,
+       initialized_ledger = EXCLUDED.initialized_ledger,
+       updated_at = NOW()`,
+    [outcomeA, outcomeB, feeBps, event.ledger],
+  );
+  broadcast({
+    type: "pool_initialized",
+    data: {
+      outcome_a: outcomeA,
+      outcome_b: outcomeB,
+      fee_bps: feeBps,
       ledger: event.ledger,
     },
   });

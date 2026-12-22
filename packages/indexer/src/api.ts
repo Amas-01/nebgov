@@ -2381,6 +2381,26 @@ export function createApp(server: SorobanRpc.Server): express.Application {
     }
   });
 
+  // Pools indexed from PoolCreated / PoolInitialized, one row per normalized
+  // outcome pair. A pool can take liquidity once both token_a and
+  // initial_fee_bps are set; later fee changes are in /liquidity/fee-updates.
+  app.get("/liquidity/pools", async (req: Request, res: Response): Promise<void> => {
+    const limit = parsePagination(req.query.limit, req.query.offset, 50, 200);
+    if (!limit) {
+      res.status(400).json({ error: "Invalid pagination parameters" });
+      return;
+    }
+    try {
+      const result = await pool.query(
+        `SELECT * FROM liquidity_pools ORDER BY outcome_a ASC, outcome_b ASC LIMIT $1 OFFSET $2`,
+        [limit.limit, limit.offset],
+      );
+      res.json({ data: result.rows, pagination: { ...limit, hasMore: result.rows.length === limit.limit } });
+    } catch {
+      res.status(500).json({ error: "Internal server error" });
+    }
+  });
+
   app.get("/liquidity/fee-updates", async (req: Request, res: Response): Promise<void> => {
     const limit = parsePagination(req.query.limit, req.query.offset, 50, 200);
     if (!limit) {

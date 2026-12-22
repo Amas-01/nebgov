@@ -376,7 +376,7 @@ impl TokenVotesWrapperContract {
             .persistent()
             .set(&DataKey::Delegate(delegator.clone()), &delegatee);
         let delegate_key = DataKey::Delegate(delegator.clone());
-        Self::extend_ttl(env, &delegate_key);
+        Self::extend_ttl(&env, &delegate_key);
 
         if old_delegatee != delegatee {
             Self::move_voting_power(&env, Some(&old_delegatee), Some(&delegatee), balance);
@@ -431,7 +431,7 @@ impl TokenVotesWrapperContract {
         env.storage()
             .persistent()
             .set(&DataKey::LockedUntil(from.clone()), &extended_ledger);
-        Self::extend_ttl(env, &DataKey::LockedUntil(from.clone()));
+        Self::extend_ttl(&env, &DataKey::LockedUntil(from.clone()));
         env.events().publish(
             (symbol_short!("lock_wd"),),
             (from, extended_ledger, env.ledger().sequence()),

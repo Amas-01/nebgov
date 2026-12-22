@@ -915,7 +915,7 @@ Common errors when interacting with NebGov on Stellar, along with their causes a
 
 #### `Allocation cap exceeded` (`TreasuryStrategiesError::AllocationCapExceeded`)
 
-**Cause:** `deposit()` was called but all active strategies for this token are already at or above their `max_allocation_bps` cap relative to the total deposited balance. No strategy has room for the requested deposit amount.
+**Cause:** `deposit()` was called but no active strategy for this token can take the amount without exceeding its `max_allocation_bps` cap. Each cap is a share of the treasury's funds in the token: the treasury's balance plus the principal already in strategies, this deposit included (see [treasury-strategies.md](./treasury-strategies.md#governance-controls)).
 
 **Fix:**
 1. Register an additional strategy with a higher or unreached `max_allocation_bps`.
@@ -977,10 +977,10 @@ Common errors when interacting with NebGov on Stellar, along with their causes a
 
 #### `Invalid bps` (`TreasuryStrategiesError::InvalidBps`)
 
-**Cause:** `register_strategy()` was called with a `max_allocation_bps` greater than 10 000 (100%). A strategy cannot be allocated more than 100% of total deposited funds.
+**Cause:** `register_strategy()` was called with a `max_allocation_bps` greater than 10 000 (100%). A strategy cannot be allocated more than 100% of the treasury's funds in its token.
 
 **Fix:**
-1. Set `max_allocation_bps` between 1 and 10 000 (e.g., `5 000` = 50% of total balance).
+1. Set `max_allocation_bps` between 1 and 10 000 (e.g., `5 000` = 50% of the treasury's funds in the token).
 2. The sum of all active strategies' caps is not enforced by the contract — it is the admin's responsibility to ensure allocations are coherent.
 
 ---

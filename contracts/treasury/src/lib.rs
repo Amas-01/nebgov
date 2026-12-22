@@ -78,6 +78,8 @@ pub enum TreasuryError {
     AlreadyOwner = 32,
     ReentrantExecution = 33,
     TxExpired = 34,
+    /// Approval threshold is zero or exceeds the number of owners.
+    InvalidThreshold = 35,
 }
 
 /// A treasury transaction proposal.

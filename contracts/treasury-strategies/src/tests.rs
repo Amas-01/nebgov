@@ -1,5 +1,7 @@
 use super::adapters::mock_adapter::MockAdapter;
-use super::{TreasuryStrategiesContract, TreasuryStrategiesContractClient};
+use super::{
+    TreasuryStrategiesContract, TreasuryStrategiesContractClient, TreasuryStrategiesError,
+};
 use soroban_sdk::testutils::{Address as _, Ledger as _};
 use soroban_sdk::token::StellarAssetClient;
 use soroban_sdk::Address;
@@ -89,8 +91,99 @@ fn test_deposit_respects_max_allocation_bps() {
     let (env, client, admin, treasury, token, _sac_admin) = setup();
     register_adapter(&env, &client, &admin, &token, 5_000);
 
-    let result = client.try_deposit(&treasury, &token, &1_000);
-    assert!(result.is_err());
+    // The treasury holds 1_000_000, so a 5_000 bps strategy may hold 500_000.
+    let result = client.try_deposit(&treasury, &token, &500_001);
+    assert_eq!(
+        result.err().unwrap().unwrap(),
+        TreasuryStrategiesError::AllocationCapExceeded.into()
+    );
+}
+
+#[test]
+fn test_single_strategy_below_full_cap_accepts_first_deposit() {
+    let (env, client, admin, treasury, token, _sac_admin) = setup();
+    let (strategy_id, adapter_id) = register_adapter(&env, &client, &admin, &token, 5_000);
+
+    // First deposit into a lone 50% strategy used to fail: its cap was taken
+    // from the 100 being deposited rather than from the treasury's funds.
+    client.deposit(&treasury, &token, &100);
+    assert_eq!(client.get_allocation(&strategy_id).amount, 100);
+
+    // Later deposits fill it up to exactly 50% of treasury funds (1_000_000).
+    client.deposit(&treasury, &token, &499_900);
+    assert_eq!(client.get_allocation(&strategy_id).amount, 500_000);
+    let token_client = soroban_sdk::token::TokenClient::new(&env, &token);
+    assert_eq!(token_client.balance(&adapter_id), 500_000);
+    assert_eq!(token_client.balance(&treasury), 500_000);
+
+    // One more unit would put it above 50%.
+    let result = client.try_deposit(&treasury, &token, &1);
+    assert_eq!(
+        result.err().unwrap().unwrap(),
+        TreasuryStrategiesError::AllocationCapExceeded.into()
+    );
+}
+
+#[test]
+fn test_single_strategy_cap_counts_funds_already_moved_to_strategies_contract() {
+    let (env, client, admin, treasury, token, _sac_admin) = setup();
+    let (strategy_id, _adapter_id) = register_adapter(&env, &client, &admin, &token, 2_500);
+
+    // Multisig flow: the treasury transfers first, then calls deposit. The
+    // funds are no longer in the treasury's balance but still count.
+    let token_client = soroban_sdk::token::TokenClient::new(&env, &token);
+    token_client.transfer(&treasury, &client.address, &250_000);
+    client.deposit(&treasury, &token, &250_000);
+    assert_eq!(client.get_allocation(&strategy_id).amount, 250_000);
+
+    token_client.transfer(&treasury, &client.address, &1);
+    let result = client.try_deposit(&treasury, &token, &1);
+    assert_eq!(
+        result.err().unwrap().unwrap(),
+        TreasuryStrategiesError::AllocationCapExceeded.into()
+    );
+}
+
+#[test]
+fn test_two_strategies_share_treasury_funds_under_their_caps() {
+    let (env, client, admin, treasury, token, _sac_admin) = setup();
+    let (strategy_a, _adapter_a) = register_adapter(&env, &client, &admin, &token, 3_000);
+    let (strategy_b, _adapter_b) = register_adapter(&env, &client, &admin, &token, 3_000);
+
+    // Each 30% strategy may hold 300_000 of the treasury's 1_000_000.
+    client.deposit(&treasury, &token, &300_000);
+    assert_eq!(client.get_allocation(&strategy_a).amount, 300_000);
+
+    // A is full, so routing skips it even though B is the least allocated.
+    client.deposit(&treasury, &token, &300_000);
+    assert_eq!(client.get_allocation(&strategy_b).amount, 300_000);
+
+    // Both are at 30%; nothing more fits.
+    let result = client.try_deposit(&treasury, &token, &1);
+    assert_eq!(
+        result.err().unwrap().unwrap(),
+        TreasuryStrategiesError::AllocationCapExceeded.into()
+    );
+    assert_eq!(client.get_allocation(&strategy_a).amount, 300_000);
+    assert_eq!(client.get_allocation(&strategy_b).amount, 300_000);
+}
+
+#[test]
+fn test_two_strategies_route_past_a_full_strategy() {
+    let (env, client, admin, treasury, token, _sac_admin) = setup();
+    let (strategy_a, _adapter_a) = register_adapter(&env, &client, &admin, &token, 1_000);
+    let (strategy_b, _adapter_b) = register_adapter(&env, &client, &admin, &token, 6_000);
+
+    // A is capped at 100_000, B at 600_000.
+    client.deposit(&treasury, &token, &100_000);
+    assert_eq!(client.get_allocation(&strategy_a).amount, 100_000);
+    client.deposit(&treasury, &token, &150_000);
+    assert_eq!(client.get_allocation(&strategy_b).amount, 150_000);
+
+    // A (100_000) is now the least allocated but full, so B takes the deposit.
+    client.deposit(&treasury, &token, &10_000);
+    assert_eq!(client.get_allocation(&strategy_a).amount, 100_000);
+    assert_eq!(client.get_allocation(&strategy_b).amount, 160_000);
 }
 
 #[test]
@@ -207,6 +300,7 @@ fn test_get_treasury_returns_configured_treasury() {
 #[test]
 fn test_deposit_via_real_treasury_multisig_without_mock_all_auths() {
     use soroban_sdk::testutils::{MockAuth, MockAuthInvoke};
+    use soroban_sdk::xdr::ToXdr;
     use soroban_sdk::{vec, IntoVal, Symbol, Val};
     use sorogov_treasury::{TreasuryContract, TreasuryContractClient};
 

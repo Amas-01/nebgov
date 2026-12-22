@@ -65,6 +65,24 @@ The vote-escrow contract requires initialization with:
 | `max_lock_duration`     | Maximum lock duration in ledgers                      | 31,536,000 (~1 year) |
 | `max_multiplier_bps`    | Maximum boost as basis points (out of 10,000)        | 40,000 (4x)  |
 
+`initialize` validates these values with the same checks as
+`update_escrow_config`, so a contract can never start in a configuration the
+admin could not set later: `max_lock_duration` of `0` or a `min_lock_duration`
+above `max_lock_duration` fails with `InvalidDuration` (no lock could ever be
+valid), and `max_multiplier_bps` above `MAX_MULTIPLIER_BPS_CEILING` (200,000)
+fails with `InvalidAmount`. A rejected call stores nothing.
+
+### Storage lifetime
+
+Locks, lock history and global total-supply checkpoints live in persistent
+storage. Every write extends them to `PERSISTENT_TTL_LEDGERS` (6,307,200
+ledgers, about one year at 5-second ledgers), and `get_votes`,
+`get_past_votes` and `get_lock` extend the lock they read (`get_past_votes`
+and `get_lock_history` also extend the history records they read). An idle
+lock therefore stays readable, and withdrawable without a restore, for a year
+after it was last touched. A lock longer than that which nobody reads or
+writes for a year must be restored before use.
+
 ## Lifecycle
 
 A token holder's interaction with vote-escrow follows these phases:
@@ -209,8 +227,8 @@ The contract emits typed errors for common failure cases:
 
 | Error                    | Cause                                              |
 | ----------------------- | ------------------------------------------------- |
-| `InvalidDuration`       | Lock duration outside [min, max] bounds           |
-| `InvalidAmount`         | Lock amount is zero or negative                   |
+| `InvalidDuration`       | Lock duration outside [min, max] bounds, or `initialize` / `update_escrow_config` given `max_lock_duration == 0` or `min_lock_duration > max_lock_duration` |
+| `InvalidAmount`         | Lock amount is zero or negative, or `max_multiplier_bps` above the ceiling |
 | `LockAlreadyActive`     | Holder already has a non-withdrawn lock           |
 | `LockNotFound`          | Holder has no lock (or it was withdrawn)          |
 | `LockAlreadyWithdrawn`  | Attempting operation on a withdrawn lock          |
