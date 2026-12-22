@@ -197,6 +197,33 @@ fn test_create_pool_rejects_non_governor() {
 }
 
 #[test]
+#[should_panic(expected = "#7")]
+fn test_create_pool_rejects_same_outcome() {
+    let (env, contract_id, governor, _, _, token_a, token_b) = setup_liquidity();
+    let client = LiquidityContractClient::new(&env, &contract_id);
+
+    client.create_pool(&governor, &1, &1, &token_a, &token_b);
+}
+
+#[test]
+#[should_panic(expected = "#15")]
+fn test_create_pool_rejects_same_token() {
+    let (env, contract_id, governor, _, _, token_a, _token_b) = setup_liquidity();
+    let client = LiquidityContractClient::new(&env, &contract_id);
+
+    client.create_pool(&governor, &0, &1, &token_a, &token_a);
+}
+
+#[test]
+#[should_panic(expected = "#14")]
+fn test_initialize_pool_requires_pool_tokens() {
+    let (env, contract_id, governor, _, _, _token_a, _token_b) = setup_liquidity();
+    let client = LiquidityContractClient::new(&env, &contract_id);
+
+    client.initialize_pool(&governor, &0, &1, &30);
+}
+
+#[test]
 fn test_remove_liquidity_burns_lp_tokens() {
     let (env, contract_id, governor, provider, _, token_a, token_b) = setup_liquidity();
     let client = LiquidityContractClient::new(&env, &contract_id);

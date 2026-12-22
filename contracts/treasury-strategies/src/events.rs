@@ -40,7 +40,9 @@ pub struct WithdrawalRequestedEvent {
 #[contracttype]
 pub struct WithdrawalClaimedEvent {
     pub withdrawal_id: u64,
+    pub principal_amount: i128,
     pub actual_amount: i128,
+    pub yield_amount: i128,
 }
 
 pub fn emit_strategy_registered(env: &Env, strategy_id: u64, adapter: &Address, token: &Address) {
@@ -89,12 +91,19 @@ pub fn emit_withdrawal_requested(
     );
 }
 
-pub fn emit_withdrawal_claimed(env: &Env, withdrawal_id: u64, actual_amount: i128) {
+pub fn emit_withdrawal_claimed(
+    env: &Env,
+    withdrawal_id: u64,
+    principal_amount: i128,
+    actual_amount: i128,
+) {
     env.events().publish(
         (Symbol::new(env, WITHDRAWAL_CLAIMED_TOPIC), withdrawal_id),
         WithdrawalClaimedEvent {
             withdrawal_id,
+            principal_amount,
             actual_amount,
+            yield_amount: actual_amount - principal_amount,
         },
     );
 }

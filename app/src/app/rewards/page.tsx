@@ -4,8 +4,8 @@
  * Voting participation rewards page (Issue #1011).
  *
  * Shows how far the current epoch has run, what the connected wallet has
- * earned across every past epoch, and a "Claim All" flow that submits each
- * unclaimed epoch's Merkle proof in sequence. Proofs come from the backend,
+ * earned across every past epoch, and a "Claim All" flow that submits all
+ * unclaimed epoch Merkle proofs in one transaction. Proofs come from the backend,
  * which built them from the same tree whose root was published on-chain —
  * the page never rebuilds a tree client-side.
  */
@@ -17,7 +17,9 @@ import { useWallet } from "../../lib/wallet-context";
 import { useLedgerClock } from "../../lib/hooks/useLedgerClock";
 import {
   buildVotingRewardsClient,
+  claimManyRewardsWithSign,
   useClaimableRewards,
+  useClaimWindow,
   useCurrentRewardEpoch,
   useRewardEpochs,
   type ClaimableRewardRow,
@@ -67,6 +69,11 @@ export default function RewardsPage() {
     () => epochs.find((epoch) => epoch.publishedAt !== null)?.epochId ?? null,
     [epochs],
   );
+  const { claimDelay, publishedLedger } = useClaimWindow(latestPublishedEpochId);
+  const claimOpensAt =
+    publishedLedger === null ? null : publishedLedger + claimDelay;
+  const latestClaimWindowPending =
+    claimOpensAt !== null && currentLedger > 0 && currentLedger < claimOpensAt;
 
   const progressPct = useMemo(() => {
     if (!currentEpoch || currentLedger <= 0) return 0;
@@ -109,32 +116,15 @@ export default function RewardsPage() {
 
   async function handleClaimAll() {
     setClaimingAll(true);
-    let claimed = 0;
     try {
-      // One transaction per epoch, in sequence: each claim is verified
-      // against its own epoch's root, and the wallet has to sign each one.
-      for (const reward of unclaimed) {
-        setClaimingEpoch(reward.epochId.toString());
-        try {
-          await claimOne(reward);
-          claimed += 1;
-        } catch (e: unknown) {
-          // Stop at the first failure rather than asking the wallet to sign
-          // a run of transactions that are likely to fail the same way.
-          toast.error(
-            `Epoch ${reward.epochId.toString()}: ${
-              e instanceof Error ? e.message : "claim failed"
-            }`,
-          );
-          break;
-        }
-      }
-      if (claimed > 0) {
-        toast.success(`Claimed ${claimed} epoch${claimed === 1 ? "" : "s"}.`);
-        refetchRewards();
-        refetchEpochs();
-        refetchLeaderboard?.();
-      }
+      if (!publicKey) return;
+      await claimManyRewardsWithSign(publicKey, signTransaction, unclaimed);
+      toast.success(`Claimed ${unclaimed.length} epoch${unclaimed.length === 1 ? "" : "s"}.`);
+      refetchRewards();
+      refetchEpochs();
+      refetchLeaderboard?.();
+    } catch (e: unknown) {
+      toast.error(e instanceof Error ? e.message : "Claim failed");
     } finally {
       setClaimingEpoch(null);
       setClaimingAll(false);
@@ -224,9 +214,15 @@ export default function RewardsPage() {
               </div>
             </div>
 
+            {latestClaimWindowPending && claimOpensAt !== null && (
+              <p className="text-sm text-amber-700 dark:text-amber-300">
+                Claims open at ledger {claimOpensAt.toLocaleString()} (pending dispute window).
+              </p>
+            )}
+
             <button
               onClick={handleClaimAll}
-              disabled={claimingAll || unclaimed.length === 0}
+              disabled={claimingAll || unclaimed.length === 0 || latestClaimWindowPending}
               className="inline-flex items-center gap-2 rounded-lg bg-indigo-600 px-4 py-2 text-sm font-medium text-white shadow-sm transition-colors hover:bg-indigo-700 disabled:opacity-50"
             >
               <Gift className="h-4 w-4" aria-hidden="true" />

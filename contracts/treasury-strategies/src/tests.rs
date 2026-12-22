@@ -252,6 +252,69 @@ fn test_claim_withdrawal_handles_adapter_loss() {
     client.claim_withdrawal(&withdrawal_id);
     let treasury_balance_after = token_client.balance(&treasury);
     assert_eq!(treasury_balance_after - treasury_balance_before, 40);
+
+    // Principal accounting should be fully cleared even when payout is less than principal.
+    assert_eq!(client.get_token_balance(&token), 0);
+    let alloc = client.get_allocation(&strategy_id);
+    assert_eq!(alloc.amount, 0);
+}
+
+#[test]
+fn test_claim_withdrawal_handles_adapter_yield_and_keeps_principal_accounting() {
+    use soroban_sdk::{contract, contractimpl, contracttype, token as tok};
+
+    #[contracttype]
+    enum YieldKey { Principal }
+
+    #[contract]
+    struct YieldAdapter;
+    #[contractimpl]
+    impl YieldAdapter {
+        pub fn adapter_deposit(env: Env, caller: Address, token: Address, amount: i128) {
+            caller.require_auth();
+            let p: i128 = env.storage().instance().get(&YieldKey::Principal).unwrap_or(0);
+            env.storage().instance().set(&YieldKey::Principal, &(p + amount));
+            let _ = token;
+        }
+        pub fn adapter_withdraw(env: Env, caller: Address, token: Address, amount: i128) -> i128 {
+            caller.require_auth();
+            let p: i128 = env.storage().instance().get(&YieldKey::Principal).unwrap_or(0);
+            let payout = amount + 10; // simulate yield
+            let payout = payout.min(tok::TokenClient::new(&env, &token).balance(&env.current_contract_address()));
+            tok::TokenClient::new(&env, &token).transfer(&env.current_contract_address(), &caller, &payout);
+            env.storage().instance().set(&YieldKey::Principal, &(p - amount));
+            payout
+        }
+        pub fn adapter_balance(env: Env, token: Address) -> i128 {
+            tok::TokenClient::new(&env, &token).balance(&env.current_contract_address())
+        }
+    }
+
+    let (env, client, admin, treasury, token, _sac_admin) = setup();
+    let adapter_id = env.register(YieldAdapter, ());
+    let strategy_id = client.register_strategy(&admin, &adapter_id, &token, &10_000u32, &COOLDOWN);
+    client.deposit(&treasury, &token, &100);
+
+    // Fund adapter extra to cover yield payout.
+    let sac = StellarAssetClient::new(&env, &token);
+    sac.mint(&adapter_id, &10);
+
+    let withdrawal_id = client.request_withdrawal(&treasury, &strategy_id, &100);
+    env.ledger().with_mut(|ledger| ledger.sequence_number += COOLDOWN + 1);
+
+    let token_client = soroban_sdk::token::TokenClient::new(&env, &token);
+    let before = token_client.balance(&treasury);
+    client.claim_withdrawal(&withdrawal_id);
+    let after = token_client.balance(&treasury);
+
+    let payout = after - before;
+    assert_eq!(payout, 110); // principal + yield
+    // Tracked principal total must be reduced by requested principal only.
+    assert_eq!(client.get_token_balance(&token), 0);
+
+    // A new deposit should still be allowed by allocation cap logic (based on tracked principal).
+    client.deposit(&treasury, &token, &100);
+    assert_eq!(client.get_token_balance(&token), 100);
 }
 
 #[test]

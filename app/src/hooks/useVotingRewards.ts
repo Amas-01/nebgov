@@ -55,6 +55,21 @@ export function buildVotingRewardsClient(): VotingRewardsClient | null {
   return new VotingRewardsClient(config);
 }
 
+export async function claimManyRewardsWithSign(
+  publicKey: string,
+  signTransaction: (xdr: string) => Promise<string>,
+  rewards: ClaimableRewardRow[],
+): Promise<string> {
+  const client = buildVotingRewardsClient();
+  if (!client) throw new Error("Voting rewards are not configured for this deployment.");
+  return client.claimManyWithSign(
+    publicKey,
+    rewards.map((r) => ({ epochId: r.epochId, amount: r.amount, proof: r.merkleProof })),
+    signTransaction,
+  );
+}
+
+
 /** The epochs the backend has computed, newest first. */
 export function useRewardEpochs(limit = 20, offset = 0) {
   const [epochs, setEpochs] = useState<RewardEpochSummary[]>([]);
@@ -133,6 +148,26 @@ export function useCurrentRewardEpoch() {
 
   return { epoch, loading, error };
 }
+
+/** Claim dispute window config from contract. */
+export function useClaimWindow(epochId: bigint | null) {
+  const [claimDelay, setClaimDelay] = useState<number>(0);
+  const [publishedLedger, setPublishedLedger] = useState<number | null>(null);
+
+  useEffect(() => {
+    let cancelled = false;
+    const client = buildVotingRewardsClient();
+    if (!client) return;
+    client.getClaimDelay().then((d) => { if (!cancelled) setClaimDelay(d); }).catch(() => {});
+    if (epochId !== null) {
+      client.getEpochPublishedLedger(epochId).then((l) => { if (!cancelled) setPublishedLedger(l); }).catch(() => {});
+    }
+    return () => { cancelled = true; };
+  }, [epochId]);
+
+  return { claimDelay, publishedLedger };
+}
+
 
 /** Everything `address` has earned, with claimed/unclaimed status and proofs. */
 export function useClaimableRewards(address: string | null) {

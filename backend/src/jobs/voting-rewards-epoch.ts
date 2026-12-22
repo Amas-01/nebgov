@@ -159,6 +159,20 @@ export class VotingRewardsEpochService {
             "voting-rewards: computed epoch root does not match the root published on-chain",
           );
         }
+        const [claimDelay, publishedLedger] = await Promise.all([
+          client.getClaimDelay(),
+          client.getEpochPublishedLedger(epochId),
+        ]);
+        logger.info(
+          {
+            epochId: epochId.toString(),
+            claimDelay,
+            publishedLedger,
+            claimsOpenAt:
+              publishedLedger === null ? null : publishedLedger + claimDelay,
+          },
+          "voting-rewards: epoch root publication claim window",
+        );
         await markEpochPublished(epochId);
         continue;
       }

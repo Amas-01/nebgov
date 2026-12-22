@@ -2,7 +2,12 @@
 
 import { CheckCircle2, Clock, Gift } from "lucide-react";
 import { useTranslations, useFormatter } from "next-intl";
-import type { ClaimableRewardRow, RewardEpochSummary } from "../hooks/useVotingRewards";
+import { useLedgerClock } from "../lib/hooks/useLedgerClock";
+import {
+  useClaimWindow,
+  type ClaimableRewardRow,
+  type RewardEpochSummary,
+} from "../hooks/useVotingRewards";
 
 interface EpochRewardCardProps {
   epoch: RewardEpochSummary;
@@ -14,8 +19,16 @@ interface EpochRewardCardProps {
 export function EpochRewardCard({ epoch, reward, onClaim, claiming }: EpochRewardCardProps) {
   const t = useTranslations("rewards");
   const format = useFormatter();
+  const { currentLedger } = useLedgerClock();
+  const { claimDelay, publishedLedger } = useClaimWindow(epoch.publishedAt ? epoch.epochId : null);
   const published = epoch.publishedAt !== null;
-  const claimable = published && reward !== undefined && !reward.claimed;
+  const claimOpensAt = publishedLedger === null ? null : publishedLedger + claimDelay;
+  const claimWindowPending =
+    published &&
+    publishedLedger !== null &&
+    currentLedger > 0 &&
+    currentLedger < (claimOpensAt ?? Number.MAX_SAFE_INTEGER);
+  const claimable = published && !claimWindowPending && reward !== undefined && !reward.claimed;
 
   return (
     <div className="border border-gray-200 dark:border-gray-700 rounded-xl p-4">
@@ -40,6 +53,11 @@ export function EpochRewardCard({ epoch, reward, onClaim, claiming }: EpochRewar
           <p className="mt-1 text-xs text-gray-500 dark:text-gray-400">
             {t("ledgerRange", { start: format.number(epoch.startLedger), end: format.number(epoch.endLedger), pool: format.number(Number(epoch.totalRewardAmount)) })}
           </p>
+          {claimWindowPending && claimOpensAt !== null && (
+            <p className="mt-1 text-xs text-amber-700 dark:text-amber-300">
+              Claims open at ledger {format.number(claimOpensAt)}.
+            </p>
+          )}
         </div>
 
         <div className="text-right">

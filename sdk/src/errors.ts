@@ -1290,6 +1290,10 @@ export enum VotingRewardsErrorCode {
   AlreadyClaimed = 11,
   InvalidProof = 12,
   EpochOverclaimed = 13,
+  EpochOverflow = 14,
+  EpochAlreadySwept = 15,
+  ArithmeticOverflow = 16,
+  ClaimNotOpen = 17,
 
   // SDK-level codes
   SimulationFailed = 100,
@@ -1317,6 +1321,10 @@ const VOTING_REWARDS_MESSAGES: Record<VotingRewardsErrorCode, string> = {
     "The Merkle proof does not verify against this epoch's published root",
   [VotingRewardsErrorCode.EpochOverclaimed]:
     "This claim would exceed the epoch's total allocated rewards",
+  [VotingRewardsErrorCode.EpochOverflow]: "Epoch id overflowed",
+  [VotingRewardsErrorCode.EpochAlreadySwept]: "This epoch has already been swept",
+  [VotingRewardsErrorCode.ArithmeticOverflow]: "Arithmetic overflow in reward accounting",
+  [VotingRewardsErrorCode.ClaimNotOpen]: "Claims are not open yet for this epoch",
   [VotingRewardsErrorCode.SimulationFailed]: "Simulation failed",
   [VotingRewardsErrorCode.TransactionFailed]: "Transaction failed",
   [VotingRewardsErrorCode.TransactionTimeout]: "Transaction timed out",

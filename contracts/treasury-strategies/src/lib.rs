@@ -395,10 +395,11 @@ impl TreasuryStrategiesContract {
             .get(&DataKey::Treasury)
             .unwrap_or_else(|| env.panic_with_error(TreasuryStrategiesError::NotInitialized));
 
+        let principal_amount = withdrawal.amount;
         let actual_amount = StrategyAdapterClient::new(&env, &strategy.adapter).adapter_withdraw(
             &env.current_contract_address(),
             &strategy.token,
-            &withdrawal.amount,
+            &principal_amount,
         );
 
         token::TokenClient::new(&env, &strategy.token).transfer(
@@ -409,9 +410,15 @@ impl TreasuryStrategiesContract {
 
         let balance_key = DataKey::TokenBalance(strategy.token.clone());
         let total: i128 = env.storage().persistent().get(&balance_key).unwrap_or(0);
+        // Track the principal allocation total; adapter yield/loss is reflected in the payout.
+        let remaining_total = if total >= principal_amount {
+            total - principal_amount
+        } else {
+            0
+        };
         env.storage()
             .persistent()
-            .set(&balance_key, &(total - actual_amount));
+            .set(&balance_key, &remaining_total);
         env.storage()
             .persistent()
             .extend_ttl(&balance_key, TTL_LEDGERS, TTL_LEDGERS);
@@ -422,7 +429,7 @@ impl TreasuryStrategiesContract {
             .persistent()
             .extend_ttl(&withdrawal_key, TTL_LEDGERS, TTL_LEDGERS);
 
-        emit_withdrawal_claimed(&env, withdrawal_id, actual_amount);
+        emit_withdrawal_claimed(&env, withdrawal_id, principal_amount, actual_amount);
     }
 
     pub fn get_strategy(env: Env, strategy_id: u64) -> Strategy {
@@ -487,6 +494,14 @@ impl TreasuryStrategiesContract {
     /// can take `amount` without exceeding its cap, where each cap is
     /// `max_allocation_bps` of `treasury_funds` (the treasury's balance plus
     /// principal in strategies after this deposit).
+
+    pub fn get_token_balance(env: Env, token: Address) -> i128 {
+        env.storage()
+            .persistent()
+            .get(&DataKey::TokenBalance(token))
+            .unwrap_or(0)
+    }
+
     fn least_allocated_active_strategy_with_room(
         env: &Env,
         token: &Address,

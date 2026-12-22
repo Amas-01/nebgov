@@ -203,6 +203,34 @@ export class VotingRewardsClient {
     return native == null ? null : this.parseEpoch(native);
   }
 
+  /** Claim dispute window length in ledgers. */
+  async getClaimDelay(): Promise<number> {
+    const raw = await this.simulate("get_claim_delay");
+    if (!raw) {
+      throw new VotingRewardsError(
+        VotingRewardsErrorCode.MissingReturnValue,
+        "No return value from get_claim_delay",
+      );
+    }
+    return Number(scValToNative(raw));
+  }
+
+  /** Ledger when epoch root was published, or null. */
+  async getEpochPublishedLedger(epochId: bigint | number): Promise<number | null> {
+    const raw = await this.simulate(
+      "get_epoch_published_ledger",
+      nativeToScVal(BigInt(epochId), { type: "u64" }),
+    );
+    if (!raw) {
+      throw new VotingRewardsError(
+        VotingRewardsErrorCode.MissingReturnValue,
+        "No return value from get_epoch_published_ledger",
+      );
+    }
+    const native = scValToNative(raw) as number | null | undefined;
+    return native == null ? null : Number(native);
+  }
+
   /** The epoch currently accepting votes. */
   async getCurrentEpochId(): Promise<bigint> {
     const raw = await this.simulate("get_current_epoch_id");
@@ -332,6 +360,28 @@ export class VotingRewardsClient {
     return hash;
   }
 
+  /** Set claim dispute window in ledgers. Admin-only. */
+  async setClaimDelay(admin: Keypair, delayLedgers: number): Promise<string> {
+    const { hash } = await this.submit(
+      admin,
+      "set_claim_delay",
+      nativeToScVal(admin.publicKey(), { type: "address" }),
+      nativeToScVal(delayLedgers, { type: "u32" }),
+    );
+    return hash;
+  }
+
+  /** Revoke a published root during the dispute window. Admin-only. */
+  async revokeEpochRoot(admin: Keypair, epochId: bigint | number): Promise<string> {
+    const { hash } = await this.submit(
+      admin,
+      "revoke_epoch_root",
+      nativeToScVal(admin.publicKey(), { type: "address" }),
+      nativeToScVal(BigInt(epochId), { type: "u64" }),
+    );
+    return hash;
+  }
+
   /** Whether `address` has already claimed its reward for `epochId`. */
   async hasClaimed(epochId: bigint | number, address: string): Promise<boolean> {
     const raw = await this.simulate(
@@ -384,6 +434,59 @@ export class VotingRewardsClient {
       this.proofToScVal(proof),
     );
     return hash;
+  }
+
+  /** Submit one transaction that claims multiple epoch rewards. */
+  async claimMany(
+    claimant: Keypair,
+    claims: Array<{ epochId: bigint | number; amount: bigint; proof: string[] }>,
+  ): Promise<string> {
+    const { hash } = await this.submit(
+      claimant,
+      "claim_many",
+      nativeToScVal(claimant.publicKey(), { type: "address" }),
+      this.claimsToScVal(claims),
+    );
+    return hash;
+  }
+
+  /** Wallet-signing variant of {@link claimMany}. */
+  async claimManyWithSign(
+    claimantPublicKey: string,
+    claims: Array<{ epochId: bigint | number; amount: bigint; proof: string[] }>,
+    signUnsignedXdr: (xdr: string) => Promise<string>,
+  ): Promise<string> {
+    const { hash } = await this.submitWithSign(
+      claimantPublicKey,
+      signUnsignedXdr,
+      "claim_many",
+      nativeToScVal(claimantPublicKey, { type: "address" }),
+      this.claimsToScVal(claims),
+    );
+    return hash;
+  }
+
+  private claimsToScVal(
+    claims: Array<{ epochId: bigint | number; amount: bigint; proof: string[] }>,
+  ): xdr.ScVal {
+    return xdr.ScVal.scvVec(
+      claims.map((c) =>
+        xdr.ScVal.scvMap([
+          new xdr.ScMapEntry({
+            key: xdr.ScVal.scvSymbol("amount"),
+            val: nativeToScVal(c.amount, { type: "i128" }),
+          }),
+          new xdr.ScMapEntry({
+            key: xdr.ScVal.scvSymbol("epoch_id"),
+            val: nativeToScVal(BigInt(c.epochId), { type: "u64" }),
+          }),
+          new xdr.ScMapEntry({
+            key: xdr.ScVal.scvSymbol("proof"),
+            val: this.proofToScVal(c.proof),
+          }),
+        ]),
+      ),
+    );
   }
 
   /** Transfer `amount` of the reward token into the pool. Returns the tx hash. */

@@ -105,6 +105,8 @@ pub enum LiquidityError {
     DepositTooSmall = 13,
     /// Token pair for an existing pool is missing from storage.
     PoolTokensNotFound = 14,
+    /// Input and output tokens must be different.
+    SameToken = 15,
 }
 
 #[contract]
@@ -155,6 +157,13 @@ impl LiquidityContract {
             (outcome_b, outcome_a, token_b, token_a)
         };
 
+        if lo == hi {
+            env.panic_with_error(LiquidityError::SameOutcome);
+        }
+        if tok_lo == tok_hi {
+            env.panic_with_error(LiquidityError::SameToken);
+        }
+
         let tokens_key = DataKey::PoolTokens(lo, hi);
         if env.storage().persistent().has(&tokens_key) {
             env.panic_with_error(LiquidityError::AlreadyInitialized);
@@ -167,9 +176,8 @@ impl LiquidityContract {
 
     /// Initialize an explicitly approved pool with its starting fee.
     ///
-    /// Token addresses are registered separately with `create_pool`; both steps
-    /// are governor-gated, and `add_liquidity` requires both records to exist.
-    /// Emits `PoolInitialized` with the outcomes in ascending order.
+    /// Token addresses must be registered first with `create_pool`; both steps
+    /// are governor-gated, and initialization requires the pool token mapping to exist.
     pub fn initialize_pool(
         env: Env,
         caller: Address,
@@ -183,6 +191,11 @@ impl LiquidityContract {
 
         if fee_bps > MAX_FEE_BPS {
             env.panic_with_error(LiquidityError::FeeTooHigh);
+        }
+
+        let tokens_key = DataKey::PoolTokens(outcome_a.min(outcome_b), outcome_a.max(outcome_b));
+        if !env.storage().persistent().has(&tokens_key) {
+            env.panic_with_error(LiquidityError::PoolTokensNotFound);
         }
 
         let pool_key = Self::pool_key(outcome_a, outcome_b);
