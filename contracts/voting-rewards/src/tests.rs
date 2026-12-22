@@ -243,6 +243,25 @@ fn fund_pool_rejects_non_positive_amount() {
 }
 
 #[test]
+fn withdraw_unallocated_transfers_available_balance() {
+    let env = Env::default();
+    let f = setup(&env);
+    let funder = Address::generate(&env);
+    let recipient = Address::generate(&env);
+
+    f.token_admin_client.mint(&funder, &POOL_FUNDING);
+    f.client.fund_pool(&funder, &POOL_FUNDING);
+    f.client
+        .withdraw_unallocated(&f.admin, &recipient, &(POOL_FUNDING / 2));
+
+    assert_eq!(
+        f.token_client.balance(&f.contract_id),
+        POOL_FUNDING / 2
+    );
+    assert_eq!(f.token_client.balance(&recipient), POOL_FUNDING / 2);
+}
+
+#[test]
 fn claim_succeeds_with_a_correct_proof() {
     let env = Env::default();
     let f = setup(&env);

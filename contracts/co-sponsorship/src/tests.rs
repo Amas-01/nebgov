@@ -708,3 +708,30 @@ fn test_instance_ttl_extended() {
     let drafts = client.get_active_drafts(&0, &10);
     assert_eq!(drafts.len(), 0);
 }
+
+#[test]
+fn test_mark_expired_is_permissionless_and_removes_active_draft() {
+    let (env, client, _votes, _admin) = setup();
+    let creator = Address::generate(&env);
+    let draft_id = create_draft(&env, &client, &creator);
+    let draft = client.get_draft(&draft_id);
+
+    env.ledger().set_sequence_number(draft.expiry_ledger + 1);
+    client.mark_expired(&draft_id);
+    assert_eq!(client.get_active_drafts(&0, &10).len(), 0);
+
+    client.mark_expired(&draft_id);
+}
+
+#[test]
+fn test_active_index_excludes_many_cancelled_drafts() {
+    let (env, client, _votes, _admin) = setup();
+    let creator = Address::generate(&env);
+
+    for _ in 0..50 {
+        let draft_id = create_draft(&env, &client, &creator);
+        client.cancel_draft(&creator, &draft_id);
+    }
+
+    assert_eq!(client.get_active_drafts(&0, &100).len(), 0);
+}

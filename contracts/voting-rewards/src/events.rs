@@ -8,8 +8,7 @@ pub const EPOCH_SWEPT_TOPIC: &str = "EpochSwept";
 pub const ADMIN_PROPOSED_TOPIC: &str = "AdminProposed";
 pub const ADMIN_ACCEPTED_TOPIC: &str = "AdminAccepted";
 pub const EPOCH_DURATION_UPDATED_TOPIC: &str = "EpochDurationUpdated";
-pub const CLAIM_DELAY_UPDATED_TOPIC: &str = "ClaimDelayUpdated";
-pub const EPOCH_ROOT_REVOKED_TOPIC: &str = "EpochRootRevoked";
+pub const UNALLOCATED_WITHDRAWN_TOPIC: &str = "UnallocatedWithdrawn";
 
 pub fn emit_epoch_started(env: &Env, epoch_id: u64, start_ledger: u32, end_ledger: u32) {
     env.events().publish(
@@ -72,16 +71,9 @@ pub fn emit_epoch_duration_updated(env: &Env, new_duration_ledgers: u32) {
     );
 }
 
-pub fn emit_claim_delay_updated(env: &Env, delay_ledgers: u32) {
+pub fn emit_unallocated_withdrawn(env: &Env, to: &Address, amount: i128) {
     env.events().publish(
-        (Symbol::new(env, CLAIM_DELAY_UPDATED_TOPIC),),
-        delay_ledgers,
-    );
-}
-
-pub fn emit_epoch_root_revoked(env: &Env, epoch_id: u64, released_amount: i128) {
-    env.events().publish(
-        (Symbol::new(env, EPOCH_ROOT_REVOKED_TOPIC), epoch_id),
-        released_amount,
+        (Symbol::new(env, UNALLOCATED_WITHDRAWN_TOPIC), to.clone()),
+        amount,
     );
 }

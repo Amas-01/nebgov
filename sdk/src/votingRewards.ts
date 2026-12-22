@@ -516,6 +516,40 @@ export class VotingRewardsClient {
     return hash;
   }
 
+  /** Withdraw unallocated pool funds. Admin-only. */
+  async withdrawUnallocated(
+    admin: Keypair,
+    to: string,
+    amount: bigint,
+  ): Promise<string> {
+    const { hash } = await this.submit(
+      admin,
+      "withdraw_unallocated",
+      nativeToScVal(admin.publicKey(), { type: "address" }),
+      nativeToScVal(to, { type: "address" }),
+      nativeToScVal(amount, { type: "i128" }),
+    );
+    return hash;
+  }
+
+  /** Encode calldata for a governance-executed `withdraw_unallocated` call. */
+  encodeWithdrawUnallocatedCalldata(
+    adminAddress: string,
+    to: string,
+    amount: bigint,
+  ): { target: string; fnName: string; calldata: Buffer } {
+    const args = xdr.ScVal.scvVec([
+      nativeToScVal(adminAddress, { type: "address" }),
+      nativeToScVal(to, { type: "address" }),
+      nativeToScVal(amount, { type: "i128" }),
+    ]);
+    return {
+      target: this.config.votingRewardsAddress!,
+      fnName: "withdraw_unallocated",
+      calldata: Buffer.from(args.toXDR()),
+    };
+  }
+
   /** Roll the program into its next epoch. Permissionless once the current epoch has ended. */
   async startNextEpoch(caller: Keypair): Promise<string> {
     const { hash } = await this.submit(caller, "start_next_epoch");

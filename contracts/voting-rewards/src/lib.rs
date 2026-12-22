@@ -371,6 +371,33 @@ impl VotingRewardsContract {
         events::emit_pool_funded(&env, &funder, amount);
     }
 
+    /// Withdraw funds that are not allocated to any epoch.
+    pub fn withdraw_unallocated(env: Env, admin: Address, to: Address, amount: i128) {
+        admin.require_auth();
+        let stored_admin: Address = env
+            .storage()
+            .instance()
+            .get(&DataKey::Admin)
+            .unwrap_or_else(|| env.panic_with_error(VotingRewardsError::NotInitialized));
+        if admin != stored_admin {
+            env.panic_with_error(VotingRewardsError::NotAuthorized);
+        }
+        if amount <= 0 {
+            env.panic_with_error(VotingRewardsError::InvalidAmount);
+        }
+        if amount > Self::available_pool(&env) {
+            env.panic_with_error(VotingRewardsError::InsufficientPool);
+        }
+
+        let reward_token = Self::reward_token(&env);
+        token::TokenClient::new(&env, &reward_token).transfer(
+            &env.current_contract_address(),
+            &to,
+            &amount,
+        );
+        events::emit_unallocated_withdrawn(&env, &to, amount);
+    }
+
     /// Sweep unclaimed rewards from a finalized epoch back into the available pool.
     ///
     /// Admin-only. After a grace period past the epoch's `end_ledger`, returns

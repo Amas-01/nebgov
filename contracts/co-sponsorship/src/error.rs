@@ -20,4 +20,5 @@ pub enum CoSponsorshipError {
     TooManyCalldataEntries = 14,
     NotInitialized = 15,
     IndexOutOfBounds = 16,
+    DraftNotExpired = 17,
 }
