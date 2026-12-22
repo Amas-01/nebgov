@@ -34,11 +34,19 @@ pub enum DataKey {
     /// holds the `n`-th appended (withdrawn) lock record.
     LockHistoryEntry(Address, u32),
     TotalLocked,
+    /// Cumulative initial voting power of all active locks, for use in
+    /// `get_past_total_supply`. This tracks `initial_voting_power` (which includes
+    /// the boost multiplier) so that the total-voting-power/supply ratio never
+    /// exceeds the configured boost ceiling.
+    TotalVotingPower,
     /// Number of global total-supply checkpoints appended so far.
     GlobalCheckpointCount,
     /// Checkpoint `i` is `(ledger, total_locked)`, stored under its own key so
     /// appending one checkpoint never rewrites the earlier history.
     GlobalCheckpoint(u32),
+    /// Checkpoint `i` is `(ledger, total_voting_power)`, stored under its own key
+    /// so appending one checkpoint never rewrites the earlier history.
+    GlobalVotingPowerCheckpoint(u32),
 }
 
 /// Maximum number of withdrawn lock records retained per owner.
@@ -99,6 +107,9 @@ impl VoteEscrowContract {
         env.storage()
             .instance()
             .set(&DataKey::TotalLocked, &0i128);
+        env.storage()
+            .instance()
+            .set(&DataKey::TotalVotingPower, &0i128);
 
         env.storage()
             .instance()
@@ -189,6 +200,18 @@ impl VoteEscrowContract {
             .instance()
             .set(&DataKey::TotalLocked, &new_total);
 
+        let current_vp: i128 = env
+            .storage()
+            .instance()
+            .get(&DataKey::TotalVotingPower)
+            .unwrap_or(0);
+        let new_vp = current_vp
+            .checked_add(initial_voting_power)
+            .unwrap_or_else(|| env.panic_with_error(VoteEscrowError::ArithmeticOverflow));
+        env.storage()
+            .instance()
+            .set(&DataKey::TotalVotingPower, &new_vp);
+
         Self::update_global_checkpoint(&env, current_ledger);
 
         emit_lock_created(&env, &owner, amount, end_ledger, initial_voting_power);
@@ -272,6 +295,7 @@ impl VoteEscrowContract {
                 .unwrap_or_else(|| env.panic_with_error(VoteEscrowError::ArithmeticOverflow))
         };
 
+        let old_vp = lock.initial_voting_power;
         let new_initial_voting_power = new_amount
             .checked_add(existing_boost)
             .and_then(|power| power.checked_add(added_boost))
@@ -279,6 +303,22 @@ impl VoteEscrowContract {
 
         lock.amount = new_amount;
         lock.initial_voting_power = new_initial_voting_power;
+
+        // Update total voting power: remove old, add new
+        let current_vp: i128 = env
+            .storage()
+            .instance()
+            .get(&DataKey::TotalVotingPower)
+            .unwrap_or(0);
+        let vp_delta = new_initial_voting_power
+            .checked_sub(old_vp)
+            .unwrap_or_else(|| env.panic_with_error(VoteEscrowError::ArithmeticOverflow));
+        let new_vp = current_vp
+            .checked_add(vp_delta)
+            .unwrap_or_else(|| env.panic_with_error(VoteEscrowError::ArithmeticOverflow));
+        env.storage()
+            .instance()
+            .set(&DataKey::TotalVotingPower, &new_vp);
 
         env.storage()
             .persistent()
@@ -343,12 +383,29 @@ impl VoteEscrowContract {
             env.panic_with_error(VoteEscrowError::InvalidDuration);
         }
 
+        let old_vp = lock.initial_voting_power;
         let old_end_ledger = lock.end_ledger;
         let new_initial_voting_power =
             Self::compute_initial_voting_power(&env, lock.amount, new_duration, min_duration, max_duration, max_multiplier_bps);
 
         lock.end_ledger = new_end_ledger;
         lock.initial_voting_power = new_initial_voting_power;
+
+        // Update total voting power: remove old, add new
+        let current_vp: i128 = env
+            .storage()
+            .instance()
+            .get(&DataKey::TotalVotingPower)
+            .unwrap_or(0);
+        let vp_delta = new_initial_voting_power
+            .checked_sub(old_vp)
+            .unwrap_or_else(|| env.panic_with_error(VoteEscrowError::ArithmeticOverflow));
+        let new_vp = current_vp
+            .checked_add(vp_delta)
+            .unwrap_or_else(|| env.panic_with_error(VoteEscrowError::ArithmeticOverflow));
+        env.storage()
+            .instance()
+            .set(&DataKey::TotalVotingPower, &new_vp);
 
         env.storage()
             .persistent()
@@ -394,6 +451,19 @@ impl VoteEscrowContract {
             &owner,
             &lock.amount,
         );
+
+        // Remove this lock's initial voting power from the total
+        let current_vp: i128 = env
+            .storage()
+            .instance()
+            .get(&DataKey::TotalVotingPower)
+            .unwrap_or(0);
+        let new_vp = current_vp
+            .checked_sub(lock.initial_voting_power)
+            .unwrap_or_else(|| env.panic_with_error(VoteEscrowError::ArithmeticOverflow));
+        env.storage()
+            .instance()
+            .set(&DataKey::TotalVotingPower, &new_vp);
 
         lock.withdrawn = true;
 
@@ -442,19 +512,25 @@ impl VoteEscrowContract {
 
     pub fn get_past_votes(env: Env, account: Address, ledger: u32) -> i128 {
         extend_instance_ttl(&env);
+
+        // Reject ledgers that are in the future relative to the current block.
+        let current_ledger = env.ledger().sequence();
+        if ledger > current_ledger {
+            env.panic_with_error(VoteEscrowError::FutureLedger);
+        }
+
         let lock_opt: Option<Lock> = env
             .storage()
             .persistent()
             .get(&DataKey::Lock(account.clone()));
 
-        // A live lock carries power for its own `[start_ledger, end_ledger)` window.
-        // Withdrawn locks leave persistent storage, so their windows are served by
-        // the history scan below. Both count at historical ledgers, which keeps
-        // snapshot votes correct for locks that have since been withdrawn.
+        // A live lock's voting power is determined by compute_decayed_power, which
+        // correctly handles all ledger positions:
+        //   - ledger >= end_ledger → lock.amount (matured lock rule)
+        //   - ledger < start_ledger → 0
+        //   - start_ledger <= ledger < end_ledger → decayed power
         if let Some(lock) = lock_opt {
-            if ledger >= lock.start_ledger && ledger < lock.end_ledger {
-                return Self::compute_decayed_power(&env, &lock, ledger);
-            }
+            return Self::compute_decayed_power(&env, &lock, ledger);
         }
 
         // Scan only the bounded history window. The previous implementation
@@ -473,7 +549,17 @@ impl VoteEscrowContract {
 
     pub fn get_past_total_supply(env: Env, ledger: u32) -> i128 {
         extend_instance_ttl(&env);
-        Self::binary_search_checkpoint(&env, ledger)
+        Self::binary_search_voting_power_checkpoint(&env, ledger)
+    }
+
+    /// Raw total token amount locked across all accounts at or before `ledger`.
+    /// Does not include voting-power boost. Use this for pure supply queries.
+    pub fn get_total_locked(env: Env) -> i128 {
+        extend_instance_ttl(&env);
+        env.storage()
+            .instance()
+            .get(&DataKey::TotalLocked)
+            .unwrap_or_else(|| env.panic_with_error(VoteEscrowError::NotInitialized))
     }
 
     pub fn token(env: Env) -> Address {
@@ -738,17 +824,31 @@ impl VoteEscrowContract {
             .get(&DataKey::TotalLocked)
             .unwrap_or(0);
 
+        let total_voting_power: i128 = env
+            .storage()
+            .instance()
+            .get(&DataKey::TotalVotingPower)
+            .unwrap_or(0);
+
         let index: u32 = env
             .storage()
             .instance()
             .get(&DataKey::GlobalCheckpointCount)
             .unwrap_or(0);
 
+        // Store total_locked checkpoint.
         let key = DataKey::GlobalCheckpoint(index);
         env.storage()
             .persistent()
             .set(&key, &(ledger, total_locked));
         Self::refresh_persistent_ttl(env, &key);
+
+        // Store total_voting_power checkpoint.
+        let vp_key = DataKey::GlobalVotingPowerCheckpoint(index);
+        env.storage()
+            .persistent()
+            .set(&vp_key, &(ledger, total_voting_power));
+        Self::refresh_persistent_ttl(env, &vp_key);
 
         let next = index
             .checked_add(1)
@@ -797,6 +897,44 @@ impl VoteEscrowContract {
             .persistent()
             .get(&DataKey::GlobalCheckpoint(index))
             .expect("global checkpoint below the stored count must exist")
+    }
+
+    /// Binary search the global voting-power checkpoints to find the total voting
+    /// power at or before `ledger`. Each checkpoint stores `(ledger, total_voting_power)`.
+    fn binary_search_voting_power_checkpoint(env: &Env, ledger: u32) -> i128 {
+        let count: u32 = env
+            .storage()
+            .instance()
+            .get(&DataKey::GlobalCheckpointCount)
+            .unwrap_or(0);
+
+        let mut low = 0;
+        let mut high = count;
+
+        while low < high {
+            let mid = low + (high - low) / 2;
+            if Self::read_voting_power_checkpoint(env, mid).0 <= ledger {
+                low = mid + 1;
+            } else {
+                high = mid;
+            }
+        }
+
+        if low == 0 {
+            0
+        } else {
+            Self::read_voting_power_checkpoint(env, low - 1).1
+        }
+    }
+
+    /// Read checkpoint `index` from the global voting-power checkpoints. Every index
+    /// below the stored count was written by `update_global_checkpoint` and is never
+    /// removed, so the entry must exist.
+    fn read_voting_power_checkpoint(env: &Env, index: u32) -> (u32, i128) {
+        env.storage()
+            .persistent()
+            .get(&DataKey::GlobalVotingPowerCheckpoint(index))
+            .expect("global voting-power checkpoint below the stored count must exist")
     }
 }
 

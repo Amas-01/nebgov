@@ -15,4 +15,5 @@ pub enum VoteEscrowError {
     Unauthorized = 9,
     LockAlreadyExists = 10,
     AlreadyInitialized = 11,
+    FutureLedger = 12,
 }

@@ -145,7 +145,7 @@ get_past_votes(account: Address, ledger: u32) -> i128
 
 ### Total Supply (Global)
 
-Get the summed voting power across all accounts at a historical ledger:
+Get the total voting power across all accounts at a historical ledger:
 
 ```rust
 get_past_total_supply(ledger: u32) -> i128
@@ -153,6 +153,18 @@ get_past_total_supply(ledger: u32) -> i128
 
 - Used to compute quorum and pass-rate thresholds
 - Tracks global checkpoints to optimize lookups
+- **Invariant**: For any ledger, `sum of get_past_votes(account, ledger) across all accounts` <= `get_past_total_supply(ledger)`. This is because `get_past_votes` returns decayed power (which is <= each lock's `initial_voting_power`), while `get_past_total_supply` returns the sum of all `initial_voting_power` values.
+
+### Total Locked (Raw)
+
+Get the raw total token amount locked across all accounts at or before `ledger`:
+
+```rust
+get_total_locked(env: Env) -> i128
+```
+
+- Does not include voting-power boost
+- Use this for pure supply queries, or when you need the actual token balance
 
 ## Integration with Governor
 
