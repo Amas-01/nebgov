@@ -8,6 +8,7 @@ pub const CO_SPONSORSHIP_WITHDRAWN_TOPIC: &str = "CoSponsorshipWithdrawn";
 pub const DRAFT_FINALIZED_TOPIC: &str = "DraftFinalized";
 pub const DRAFT_CANCELLED_TOPIC: &str = "DraftCancelled";
 pub const DRAFT_EXPIRED_TOPIC: &str = "DraftExpired";
+pub const CONFIG_UPDATED_TOPIC: &str = "ConfigUpdated";
 
 #[derive(Clone)]
 #[soroban_sdk::contracttype]
@@ -81,5 +82,33 @@ pub fn emit_draft_expired(env: &Env, draft_id: u64, expired_at_ledger: u32) {
     env.events().publish(
         (Symbol::new(env, DRAFT_EXPIRED_TOPIC),),
         (draft_id, expired_at_ledger),
+    );
+}
+
+pub fn emit_governor_updated(env: &Env, old: &Address, new: &Address) {
+    env.events().publish(
+        (Symbol::new(env, CONFIG_UPDATED_TOPIC),),
+        (Symbol::new(env, "Governor"), old.clone(), new.clone()),
+    );
+}
+
+pub fn emit_votes_token_updated(env: &Env, old: &Address, new: &Address) {
+    env.events().publish(
+        (Symbol::new(env, CONFIG_UPDATED_TOPIC),),
+        (Symbol::new(env, "VotesToken"), old.clone(), new.clone()),
+    );
+}
+
+pub fn emit_draft_expiry_ledgers_updated(env: &Env, old: u32, new: u32) {
+    env.events().publish(
+        (Symbol::new(env, CONFIG_UPDATED_TOPIC),),
+        (Symbol::new(env, "DraftExpiryLedgers"), old, new),
+    );
+}
+
+pub fn emit_max_co_sponsors_updated(env: &Env, old: u32, new: u32) {
+    env.events().publish(
+        (Symbol::new(env, CONFIG_UPDATED_TOPIC),),
+        (Symbol::new(env, "MaxCoSponsors"), old, new),
     );
 }

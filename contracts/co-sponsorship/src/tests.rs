@@ -1,7 +1,7 @@
 use crate::{CoSponsorshipContract, CoSponsorshipContractClient};
 use soroban_sdk::{
     contract, contractimpl, contracttype,
-    testutils::{Address as _, Ledger as _},
+    testutils::{Address as _, Events as _, Ledger as _},
     Address, Bytes, BytesN, Env, IntoVal, String, Symbol, Vec,
 };
 
@@ -41,6 +41,7 @@ pub struct MockGovernorContract;
 #[contracttype]
 enum MockGovKey {
     Threshold,
+    EffectiveThreshold,
     Count,
 }
 
@@ -50,6 +51,12 @@ impl MockGovernorContract {
         env.storage()
             .instance()
             .set(&MockGovKey::Threshold, &threshold);
+    }
+
+    pub fn set_effective_threshold(env: Env, threshold: i128) {
+        env.storage()
+            .instance()
+            .set(&MockGovKey::EffectiveThreshold, &threshold);
     }
 
     pub fn proposal_threshold(env: Env) -> i128 {
@@ -62,7 +69,8 @@ impl MockGovernorContract {
     pub fn get_effective_threshold(env: Env, _proposer: Address) -> i128 {
         env.storage()
             .instance()
-            .get(&MockGovKey::Threshold)
+            .get(&MockGovKey::EffectiveThreshold)
+            .or_else(|| env.storage().instance().get(&MockGovKey::Threshold))
             .unwrap_or(0)
     }
 
@@ -109,6 +117,19 @@ fn setup_with_expiry(
     MockVotesContractClient<'static>,
     Address, // admin
 ) {
+    setup_with_thresholds(threshold, None, draft_expiry_ledgers)
+}
+
+fn setup_with_thresholds(
+    threshold: i128,
+    effective_threshold: Option<i128>,
+    draft_expiry_ledgers: u32,
+) -> (
+    Env,
+    CoSponsorshipContractClient<'static>,
+    MockVotesContractClient<'static>,
+    Address, // admin
+) {
     let env = Env::default();
     env.mock_all_auths();
 
@@ -118,6 +139,9 @@ fn setup_with_expiry(
     let gov_id = env.register(MockGovernorContract, ());
     let gov_client = MockGovernorContractClient::new(&env, &gov_id);
     gov_client.set_threshold(&threshold);
+    if let Some(effective_threshold) = effective_threshold {
+        gov_client.set_effective_threshold(&effective_threshold);
+    }
 
     let contract_id = env.register(CoSponsorshipContract, ());
     let client = CoSponsorshipContractClient::new(&env, &contract_id);
@@ -337,6 +361,24 @@ fn test_finalize_draft_above_threshold_creates_proposal() {
 
     let draft = client.get_draft(&draft_id);
     assert!(draft.finalized);
+}
+
+#[test]
+fn test_draft_threshold_met_uses_current_power_and_effective_threshold() {
+    let (env, client, votes, _admin) = setup_with_thresholds(1_000, Some(2_000), 7_200);
+    let creator = Address::generate(&env);
+    let sponsor = Address::generate(&env);
+    votes.set_power(&sponsor, &1_500);
+
+    let draft_id = create_draft(&env, &client, &creator);
+    client.co_sponsor(&sponsor, &draft_id);
+    assert!(!client.draft_threshold_met(&draft_id));
+
+    // The pledge-time total remains 1,500, but finalize and the view both
+    // use the current 2,500 power against the effective threshold of 2,000.
+    votes.set_power(&sponsor, &2_500);
+    assert!(client.draft_threshold_met(&draft_id));
+    assert_eq!(client.finalize_draft(&creator, &draft_id), 1);
 }
 
 #[test]
@@ -607,36 +649,102 @@ fn test_uninitialized_calls_revert() {
     env.mock_all_auths();
     let contract_id = env.register(CoSponsorshipContract, ());
     let client = CoSponsorshipContractClient::new(&env, &contract_id);
-    // Directly invoke the helper that checks for initialization
-    client.check_not_initialized();
-}
-
-#[test]
-#[should_panic(expected = "Error(Contract, #16)")]
-fn test_index_out_of_bounds_reverts() {
-    let env = Env::default();
-    env.mock_all_auths();
-    let contract_id = env.register(CoSponsorshipContract, ());
-    let client = CoSponsorshipContractClient::new(&env, &contract_id);
-    client.check_index_out_of_bounds();
+    client.set_governor(&Address::generate(&env));
 }
 
 #[test]
 fn test_admin_setters_succeed() {
-    let (env, client, _votes, _admin) = setup(1_000);
+    use soroban_sdk::TryIntoVal as _;
+
+    let env = Env::default();
+    env.mock_all_auths();
+    let admin = Address::generate(&env);
+    let votes_id = env.register(MockVotesContract, ());
+    let gov_id = env.register(MockGovernorContract, ());
+    MockGovernorContractClient::new(&env, &gov_id).set_threshold(&1_000);
+    let contract_id = env.register(CoSponsorshipContract, ());
+    let client = CoSponsorshipContractClient::new(&env, &contract_id);
+    client.initialize(&admin, &gov_id, &votes_id, &7_200u32, &20u32);
 
     let new_gov = Address::generate(&env);
     let new_votes = Address::generate(&env);
 
     client.set_governor(&new_gov);
+    let governor_event = env.events().all().last().unwrap();
+    let governor_topic: Symbol = governor_event.1.get(0).unwrap().try_into_val(&env).unwrap();
+    assert_eq!(governor_topic, Symbol::new(&env, "ConfigUpdated"));
+    let governor_data: (Symbol, Address, Address) = governor_event.2.try_into_val(&env).unwrap();
+    assert_eq!(governor_data.0, Symbol::new(&env, "Governor"));
+    assert_eq!(governor_data.1, gov_id);
+    assert_eq!(governor_data.2, new_gov);
+
     client.set_votes_token(&new_votes);
+    let votes_event = env.events().all().last().unwrap();
+    let votes_data: (Symbol, Address, Address) = votes_event.2.try_into_val(&env).unwrap();
+    assert_eq!(votes_data.0, Symbol::new(&env, "VotesToken"));
+    assert_eq!(votes_data.1, votes_id);
+    assert_eq!(votes_data.2, new_votes);
+
     client.set_draft_expiry_ledgers(&10_000u32);
+    let expiry_event = env.events().all().last().unwrap();
+    let expiry_data: (Symbol, u32, u32) = expiry_event.2.try_into_val(&env).unwrap();
+    assert_eq!(
+        expiry_data,
+        (Symbol::new(&env, "DraftExpiryLedgers"), 7_200, 10_000)
+    );
+
     client.set_max_co_sponsors(&50u32);
+    let max_sponsors_event = env.events().all().last().unwrap();
+    let max_sponsors_data: (Symbol, u32, u32) = max_sponsors_event.2.try_into_val(&env).unwrap();
+    assert_eq!(
+        max_sponsors_data,
+        (Symbol::new(&env, "MaxCoSponsors"), 20, 50)
+    );
 
     let creator = Address::generate(&env);
     let draft_id = create_draft(&env, &client, &creator);
     let draft = client.get_draft(&draft_id);
     assert_eq!(draft.expiry_ledger, env.ledger().sequence() + 10_000);
+}
+
+#[test]
+#[should_panic(expected = "Error(Contract, #18)")]
+fn test_initialize_rejects_zero_draft_expiry() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let admin = Address::generate(&env);
+    let votes_id = env.register(MockVotesContract, ());
+    let gov_id = env.register(MockGovernorContract, ());
+    let contract_id = env.register(CoSponsorshipContract, ());
+    CoSponsorshipContractClient::new(&env, &contract_id)
+        .initialize(&admin, &gov_id, &votes_id, &0u32, &20u32);
+}
+
+#[test]
+#[should_panic(expected = "Error(Contract, #18)")]
+fn test_initialize_rejects_zero_max_co_sponsors() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let admin = Address::generate(&env);
+    let votes_id = env.register(MockVotesContract, ());
+    let gov_id = env.register(MockGovernorContract, ());
+    let contract_id = env.register(CoSponsorshipContract, ());
+    CoSponsorshipContractClient::new(&env, &contract_id)
+        .initialize(&admin, &gov_id, &votes_id, &7_200u32, &0u32);
+}
+
+#[test]
+#[should_panic(expected = "Error(Contract, #18)")]
+fn test_set_draft_expiry_rejects_zero() {
+    let (_env, client, _votes, _admin) = setup(1_000);
+    client.set_draft_expiry_ledgers(&0u32);
+}
+
+#[test]
+#[should_panic(expected = "Error(Contract, #18)")]
+fn test_set_max_co_sponsors_rejects_zero() {
+    let (_env, client, _votes, _admin) = setup(1_000);
+    client.set_max_co_sponsors(&0u32);
 }
 
 #[test]
@@ -697,7 +805,7 @@ fn test_withdraw_co_sponsorship_succeeds_after_expiry() {
 
 #[test]
 fn test_instance_ttl_extended() {
-    let (env, client, _votes, _admin) = setup();
+    let (env, client, _votes, _admin) = setup(1_000);
 
     // Advance ledger past default instance TTL
     env.ledger().with_mut(|l| {
@@ -711,7 +819,7 @@ fn test_instance_ttl_extended() {
 
 #[test]
 fn test_mark_expired_is_permissionless_and_removes_active_draft() {
-    let (env, client, _votes, _admin) = setup();
+    let (env, client, _votes, _admin) = setup(1_000);
     let creator = Address::generate(&env);
     let draft_id = create_draft(&env, &client, &creator);
     let draft = client.get_draft(&draft_id);
@@ -725,7 +833,7 @@ fn test_mark_expired_is_permissionless_and_removes_active_draft() {
 
 #[test]
 fn test_active_index_excludes_many_cancelled_drafts() {
-    let (env, client, _votes, _admin) = setup();
+    let (env, client, _votes, _admin) = setup(1_000);
     let creator = Address::generate(&env);
 
     for _ in 0..50 {
