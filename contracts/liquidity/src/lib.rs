@@ -105,10 +105,8 @@ pub enum LiquidityError {
     DepositTooSmall = 13,
     /// Token pair for an existing pool is missing from storage.
     PoolTokensNotFound = 14,
-    /// Contract has not been initialized yet.
-    NotInitialized = 15,
-    /// The deadline for this operation has been exceeded.
-    DeadlineExpired = 16,
+    /// Input and output tokens must be different.
+    SameToken = 15,
 }
 
 #[contract]
@@ -136,6 +134,9 @@ impl LiquidityContract {
     }
 
     /// Register a new pool's token addresses. Must be called once before adding liquidity.
+    ///
+    /// Emits `PoolCreated` with the outcomes in ascending order and each
+    /// outcome's token.
     pub fn create_pool(
         env: Env,
         caller: Address,
@@ -156,19 +157,27 @@ impl LiquidityContract {
             (outcome_b, outcome_a, token_b, token_a)
         };
 
+        if lo == hi {
+            env.panic_with_error(LiquidityError::SameOutcome);
+        }
+        if tok_lo == tok_hi {
+            env.panic_with_error(LiquidityError::SameToken);
+        }
+
         let tokens_key = DataKey::PoolTokens(lo, hi);
         if env.storage().persistent().has(&tokens_key) {
             env.panic_with_error(LiquidityError::AlreadyInitialized);
         }
         env.storage()
             .persistent()
-            .set(&tokens_key, &(tok_lo, tok_hi));
+            .set(&tokens_key, &(tok_lo.clone(), tok_hi.clone()));
+        emit_pool_created(&env, lo, hi, &tok_lo, &tok_hi);
     }
 
     /// Initialize an explicitly approved pool with its starting fee.
     ///
-    /// Token addresses are registered separately with `create_pool`; both steps
-    /// are governor-gated, and `add_liquidity` requires both records to exist.
+    /// Token addresses must be registered first with `create_pool`; both steps
+    /// are governor-gated, and initialization requires the pool token mapping to exist.
     pub fn initialize_pool(
         env: Env,
         caller: Address,
@@ -182,6 +191,11 @@ impl LiquidityContract {
 
         if fee_bps > MAX_FEE_BPS {
             env.panic_with_error(LiquidityError::FeeTooHigh);
+        }
+
+        let tokens_key = DataKey::PoolTokens(outcome_a.min(outcome_b), outcome_a.max(outcome_b));
+        if !env.storage().persistent().has(&tokens_key) {
+            env.panic_with_error(LiquidityError::PoolTokensNotFound);
         }
 
         let pool_key = Self::pool_key(outcome_a, outcome_b);
@@ -209,7 +223,15 @@ impl LiquidityContract {
         env.storage().persistent().set(&metadata_key, &metadata);
         env.storage()
             .persistent()
-            .extend_ttl(&metadata_key, TTL_LEDGERS, TTL_LEDGERS);
+            .set(&metadata_key, &metadata);
+        env.storage().persistent().extend_ttl(&metadata_key, TTL_LEDGERS, TTL_LEDGERS);
+
+        let (lo, hi) = if outcome_a <= outcome_b {
+            (outcome_a, outcome_b)
+        } else {
+            (outcome_b, outcome_a)
+        };
+        emit_pool_initialized(&env, lo, hi, fee_bps);
     }
 
     /// Add liquidity to a pool and mint LP shares.

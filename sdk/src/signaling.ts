@@ -99,6 +99,28 @@ export async function sep53Digest(message: string): Promise<Uint8Array> {
   return new Uint8Array(await subtle.digest("SHA-256", payload));
 }
 
+/**
+ * Synchronous SEP-53 digest for Node.js environments (backend/CLI).
+ * Throws if called in browser or if crypto is unavailable.
+ * @internal Backend-only; use {@link sep53Digest} for cross-platform code.
+ */
+export function sep53DigestSync(message: string): Buffer {
+  try {
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    const crypto = require("crypto");
+    const payload = Buffer.concat([
+      Buffer.from(SEP53_PREFIX, "utf8"),
+      Buffer.from(message, "utf8"),
+    ]);
+    return crypto.createHash("sha256").update(payload).digest();
+  } catch {
+    throw new SignalingError(
+      SignalingErrorCode.SimulationFailed,
+      "sep53DigestSync requires Node.js crypto module (not available in this environment)",
+    );
+  }
+}
+
 function generateNonce(): string {
   const bytes = new Uint8Array(16);
   globalThis.crypto.getRandomValues(bytes);
@@ -375,7 +397,7 @@ export class SignalingClient {
       if (res.status === "ERROR") {
         throw new SignalingError(
           SignalingErrorCode.TransactionFailed,
-          `Failed to set admin: ${JSON.stringify(res.errorResultXdr)}`,
+          `Failed to set admin: ${JSON.stringify(res.errorResult)}`,
         );
       }
       return res.hash;
@@ -418,7 +440,7 @@ export class SignalingClient {
       if (res.status === "ERROR") {
         throw new SignalingError(
           SignalingErrorCode.TransactionFailed,
-          `Failed to propose admin: ${JSON.stringify(res.errorResultXdr)}`,
+          `Failed to propose admin: ${JSON.stringify(res.errorResult)}`,
         );
       }
       return res.hash;
@@ -459,7 +481,7 @@ export class SignalingClient {
       if (res.status === "ERROR") {
         throw new SignalingError(
           SignalingErrorCode.TransactionFailed,
-          `Failed to accept admin: ${JSON.stringify(res.errorResultXdr)}`,
+          `Failed to accept admin: ${JSON.stringify(res.errorResult)}`,
         );
       }
       return res.hash;

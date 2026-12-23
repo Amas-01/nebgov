@@ -199,4 +199,78 @@ describe("FactoryClient", () => {
     expect(mockSendTransaction).toHaveBeenCalledTimes(1);
     expect(mockGetTransaction).toHaveBeenCalledWith("HASH123");
   });
+
+  it("reads the configured native token", async () => {
+    mockSimulate.mockResolvedValue({
+      result: { retval: xdr.ScVal.scvString("CNATIVE") },
+    });
+    scValToNative.mockReturnValue("CNATIVE");
+
+    const client = new FactoryClient(config);
+    await expect(client.nativeToken()).resolves.toBe("CNATIVE");
+    expect(mockSimulate).toHaveBeenCalledTimes(1);
+  });
+
+  it("returns null when no native token is configured", async () => {
+    mockSimulate.mockResolvedValue({ result: { retval: xdr.ScVal.scvVoid() } });
+    scValToNative.mockReturnValue(null);
+
+    const client = new FactoryClient(config);
+    await expect(client.nativeToken()).resolves.toBeNull();
+  });
+
+  it("updateWasmHashes and setNativeToken submit admin calls", async () => {
+    const client = new FactoryClient(config);
+    const admin = { publicKey: () => "GADMIN" } as any;
+    const hash = "ab".repeat(32);
+
+    await expect(
+      client.updateWasmHashes(admin, hash, hash, hash),
+    ).resolves.toBe("HASH123");
+    await expect(client.setNativeToken(admin, "CNATIVE")).resolves.toBe("HASH123");
+
+    expect(mockSendTransaction).toHaveBeenCalledTimes(2);
+    expect(mockGetTransaction).toHaveBeenCalledWith("HASH123");
+  });
+
+  it("deployWithSign builds the deploy call and submits the wallet-signed envelope", async () => {
+    const { Contract, TransactionBuilder } = require("@stellar/stellar-sdk");
+    TransactionBuilder.fromXDR = jest.fn().mockReturnValue({ signed: true });
+    mockPrepareTransaction.mockResolvedValue({ toXDR: () => "UNSIGNED_XDR" });
+    mockGetTransaction.mockResolvedValue({
+      status: SorobanRpc.Api.GetTransactionStatus.SUCCESS,
+      returnValue: xdr.ScVal.scvU64(new xdr.Uint64(9n)),
+    });
+    scValToNative.mockReturnValue(9n);
+    const sign = jest.fn().mockResolvedValue("SIGNED_XDR");
+
+    const client = new FactoryClient(config);
+    const id = await client.deployWithSign(
+      "GDEPLOYER",
+      "GOV_TOKEN",
+      {
+        votingDelay: 10,
+        votingPeriod: 100,
+        quorumNumerator: 20,
+        proposalThreshold: 1000n,
+        timelockDelay: 3600n,
+        guardian: "GGAURDIAN",
+        voteType: VoteType.Simple,
+        proposalGracePeriod: 120000,
+      },
+      sign,
+    );
+
+    expect(id).toBe(9n);
+    expect(sign).toHaveBeenCalledWith("UNSIGNED_XDR");
+    expect(TransactionBuilder.fromXDR).toHaveBeenCalledWith(
+      "SIGNED_XDR",
+      "Test SDF Network ; September 2015",
+    );
+    expect(mockSendTransaction).toHaveBeenCalledWith({ signed: true });
+    // The deploy entrypoint was invoked on the factory contract.
+    const contractInstance = Contract.mock.results.at(-1)!.value;
+    expect(contractInstance.call.mock.calls[0][0]).toBe("deploy");
+    expect(contractInstance.call.mock.calls[0]).toHaveLength(11);
+  });
 });

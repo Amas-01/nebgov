@@ -243,6 +243,25 @@ fn fund_pool_rejects_non_positive_amount() {
 }
 
 #[test]
+fn withdraw_unallocated_transfers_available_balance() {
+    let env = Env::default();
+    let f = setup(&env);
+    let funder = Address::generate(&env);
+    let recipient = Address::generate(&env);
+
+    f.token_admin_client.mint(&funder, &POOL_FUNDING);
+    f.client.fund_pool(&funder, &POOL_FUNDING);
+    f.client
+        .withdraw_unallocated(&f.admin, &recipient, &(POOL_FUNDING / 2));
+
+    assert_eq!(
+        f.token_client.balance(&f.contract_id),
+        POOL_FUNDING / 2
+    );
+    assert_eq!(f.token_client.balance(&recipient), POOL_FUNDING / 2);
+}
+
+#[test]
 fn claim_succeeds_with_a_correct_proof() {
     let env = Env::default();
     let f = setup(&env);
@@ -680,3 +699,104 @@ fn available_pool_reflects_a_correctly_negative_result_when_allocated_exceeds_ba
     assert!(result.is_err());
 }
 
+#[test]
+#[should_panic(expected = "Error(Contract, #16)")]
+fn sweep_epoch_reports_overflow_in_unclaimed_amount() {
+    let env = Env::default();
+    let f = setup(&env);
+    let epoch = f.client.get_epoch(&0).unwrap();
+    f.token_admin_client.mint(&f.contract_id, &POOL_FUNDING);
+    advance_to(&env, epoch.end_ledger);
+    let root = BytesN::from_array(&env, &[7u8; 32]);
+    f.client.publish_epoch_root(&f.admin, &0, &root, &1);
+    env.as_contract(&f.contract_id, || {
+        let mut stored: Epoch = env.storage().persistent().get(&DataKey::Epoch(0)).unwrap();
+        stored.claimed_amount = i128::MIN;
+        env.storage().persistent().set(&DataKey::Epoch(0), &stored);
+    });
+    advance_to(&env, epoch.end_ledger + SWEEP_GRACE_PERIOD_LEDGERS);
+    f.client.sweep_epoch(&f.admin, &0);
+}
+
+#[test]
+#[should_panic(expected = "Error(Contract, #16)")]
+fn sweep_epoch_reports_overflow_in_allocated_pool() {
+    let env = Env::default();
+    let f = setup(&env);
+    let epoch = f.client.get_epoch(&0).unwrap();
+    f.token_admin_client.mint(&f.contract_id, &POOL_FUNDING);
+    advance_to(&env, epoch.end_ledger);
+    let root = BytesN::from_array(&env, &[7u8; 32]);
+    f.client.publish_epoch_root(&f.admin, &0, &root, &1);
+    env.as_contract(&f.contract_id, || {
+        env.storage().instance().set(&DataKey::RewardsPool, &i128::MIN);
+    });
+    advance_to(&env, epoch.end_ledger + SWEEP_GRACE_PERIOD_LEDGERS);
+    f.client.sweep_epoch(&f.admin, &0);
+}
+
+
+#[test]
+fn claim_many_pays_multiple_epochs_in_one_transfer() {
+    let env = Env::default();
+    let f = setup(&env);
+    let alice = Address::generate(&env);
+    let bob = Address::generate(&env);
+
+    let (epoch0, alice_proof0, _) = published_two_voter_epoch(&env, &f, &alice, 700, &bob, 300);
+    f.client.start_next_epoch();
+    let epoch1 = f.client.get_current_epoch_id();
+    let epoch1_rec = f.client.get_epoch(&epoch1).unwrap();
+    let leaves1 = vec![
+        &env,
+        compute_leaf(&env, &alice, epoch1, 100),
+        compute_leaf(&env, &bob, epoch1, 50),
+    ];
+    let root1 = build_root(&env, &leaves1);
+    f.token_admin_client.mint(&f.contract_id, &150);
+    advance_to(&env, epoch1_rec.end_ledger);
+    f.client.publish_epoch_root(&f.admin, &epoch1, &root1, &150);
+    let alice_proof1 = build_proof(&env, &leaves1, 0);
+
+    let claims = vec![
+        &env,
+        ClaimInput { epoch_id: epoch0, amount: 700, proof: alice_proof0 },
+        ClaimInput { epoch_id: epoch1, amount: 100, proof: alice_proof1 },
+    ];
+    f.client.claim_many(&alice, &claims);
+
+    assert_eq!(f.token_client.balance(&alice), 800);
+    assert!(f.client.has_claimed(&epoch0, &alice));
+    assert!(f.client.has_claimed(&epoch1, &alice));
+}
+
+#[test]
+#[should_panic(expected = "Error(Contract, #17)")]
+fn claim_before_delay_panics() {
+    let env = Env::default();
+    let f = setup(&env);
+    let alice = Address::generate(&env);
+    let bob = Address::generate(&env);
+    let (epoch_id, alice_proof, _) = published_two_voter_epoch(&env, &f, &alice, 700, &bob, 300);
+    f.client.set_claim_delay(&f.admin, &10);
+    f.client.claim(&alice, &epoch_id, &700, &alice_proof);
+}
+
+#[test]
+fn revoke_epoch_root_during_delay_releases_allocation() {
+    let env = Env::default();
+    let f = setup(&env);
+    let alice = Address::generate(&env);
+    let bob = Address::generate(&env);
+    f.client.set_claim_delay(&f.admin, &100);
+    let (epoch_id, alice_proof, _) = published_two_voter_epoch(&env, &f, &alice, 700, &bob, 300);
+
+    let can_claim = f.client.try_claim(&alice, &epoch_id, &700, &alice_proof);
+    assert!(can_claim.is_err());
+
+    f.client.revoke_epoch_root(&f.admin, &epoch_id);
+    let epoch = f.client.get_epoch(&epoch_id).unwrap();
+    assert!(!epoch.finalized);
+    assert_eq!(epoch.total_reward_amount, 0);
+    assert_eq!(f.client.get_available_pool(), POOL_FUNDING);
+}

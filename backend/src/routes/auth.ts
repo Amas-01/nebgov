@@ -3,6 +3,7 @@ import { z } from "zod";
 import jwt from "jsonwebtoken";
 import crypto from "crypto";
 import { Keypair, StrKey } from "@stellar/stellar-sdk";
+import { sep53DigestSync } from "@nebgov/sdk";
 import pool from "../db/pool";
 import { validate } from "../middleware/validate";
 import { logger } from "../logger";
@@ -26,19 +27,12 @@ function loginMessage(walletAddress: string, nonce: string): string {
   return `${AUTH_DOMAIN}\nWallet: ${walletAddress}\nNonce: ${nonce}`;
 }
 
-function sep53Digest(message: string): Buffer {
-  return crypto
-    .createHash("sha256")
-    .update(`Stellar Signed Message:\n${message}`, "utf8")
-    .digest();
-}
-
 function verifyLoginSignature(walletAddress: string, nonce: string, signature: string): boolean {
   try {
     if (!StrKey.isValidEd25519PublicKey(walletAddress)) return false;
     const keypair = Keypair.fromPublicKey(walletAddress);
     return keypair.verify(
-      sep53Digest(loginMessage(walletAddress, nonce)),
+      sep53DigestSync(loginMessage(walletAddress, nonce)),
       Buffer.from(signature, "base64"),
     );
   } catch {

@@ -16,6 +16,8 @@ export type WsEventType =
   | "liquidity_removed"
   | "swap"
   | "pool_fee_updated"
+  | "pool_created"
+  | "pool_initialized"
   | "draft_created"
   | "co_sponsored"
   | "co_sponsorship_withdrawn"
@@ -88,7 +90,10 @@ export type WsEventType =
   | "action_executed"
   | "membership_rotated"
   | "threshold_updated"
-  | "action_ttl_updated";
+  | "action_ttl_updated"
+  | "governor_deployed"
+  | "wasm_hashes_updated"
+  | "native_token_updated";
 
 export interface WsEvent {
   type: WsEventType;

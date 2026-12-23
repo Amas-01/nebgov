@@ -1,5 +1,6 @@
-import { StrKey } from "@stellar/stellar-sdk";
+import { Keypair, StrKey } from "@stellar/stellar-sdk";
 import { TreasuryStrategiesClient } from "../treasuryStrategies";
+import { decodeCalldata } from "../utils";
 import {
   TreasuryStrategiesError,
   TreasuryStrategiesErrorCode,
@@ -122,6 +123,48 @@ describe("TreasuryStrategiesClient", () => {
     });
   });
 
+  it("encodeRegisterStrategyCalldata round-trips through decodeCalldata", () => {
+    const client = new TreasuryStrategiesClient(baseConfig);
+    const admin = Keypair.random().publicKey();
+    const adapter = StrKey.encodeContract(Buffer.alloc(32, 2));
+    const token = StrKey.encodeContract(Buffer.alloc(32, 3));
+
+    const encoded = client.encodeRegisterStrategyCalldata(admin, adapter, token, 2500, 100);
+
+    expect(encoded.target).toBe(contractAddress);
+    expect(encoded.fnName).toBe("register_strategy");
+    expect(decodeCalldata(encoded.calldata)).toEqual([
+      admin,
+      adapter,
+      token,
+      2500,
+      100,
+    ]);
+  });
+
+  it("encodeDeactivateStrategyCalldata round-trips through decodeCalldata", () => {
+    const client = new TreasuryStrategiesClient(baseConfig);
+    const admin = Keypair.random().publicKey();
+
+    const encoded = client.encodeDeactivateStrategyCalldata(admin, 7);
+
+    expect(encoded.target).toBe(contractAddress);
+    expect(encoded.fnName).toBe("deactivate_strategy");
+    expect(decodeCalldata(encoded.calldata)).toEqual([admin, 7n]);
+  });
+
+  it("encodeDepositCalldata round-trips through decodeCalldata", () => {
+    const client = new TreasuryStrategiesClient(baseConfig);
+    const treasury = StrKey.encodeContract(Buffer.alloc(32, 4));
+    const token = StrKey.encodeContract(Buffer.alloc(32, 5));
+
+    const encoded = client.encodeDepositCalldata(treasury, token, 12345n);
+
+    expect(encoded.target).toBe(contractAddress);
+    expect(encoded.fnName).toBe("deposit");
+    expect(decodeCalldata(encoded.calldata)).toEqual([treasury, token, 12345n]);
+  });
+
   it("throws a typed error when indexer-backed methods lack indexerUrl", async () => {
     const client = new TreasuryStrategiesClient(baseConfig);
 
@@ -131,5 +174,33 @@ describe("TreasuryStrategiesClient", () => {
     await expect(client.listStrategies()).rejects.toMatchObject({
       code: TreasuryStrategiesErrorCode.SimulationFailed,
     });
+  });
+});
+
+describe("treasuryStrategies calldata encoders", () => {
+  const addr = StrKey.encodeContract(Buffer.alloc(32, 1));
+
+  it("encodes register_strategy args", () => {
+    const args = encodeTreasuryStrategiesRegisterArgs(addr, addr, addr, 5000, 10);
+    expect(args).toHaveLength(5);
+    expect(scValToNative(args[3])).toBe(5000);
+    expect(scValToNative(args[4])).toBe(10);
+  });
+
+  it("encodes update_strategy args", () => {
+    const args = encodeTreasuryStrategiesUpdateArgs(addr, 7, 2500, 20);
+    expect(args).toHaveLength(4);
+    expect(Number(scValToNative(args[1]))).toBe(7);
+    expect(scValToNative(args[2])).toBe(2500);
+    expect(scValToNative(args[3])).toBe(20);
+  });
+
+  it("encodes reactivate/deactivate strategy args", () => {
+    const reactivate = encodeTreasuryStrategiesReactivateArgs(addr, 9);
+    const deactivate = encodeTreasuryStrategiesDeactivateArgs(addr, 9);
+    expect(reactivate).toHaveLength(2);
+    expect(deactivate).toHaveLength(2);
+    expect(Number(scValToNative(reactivate[1]))).toBe(9);
+    expect(Number(scValToNative(deactivate[1]))).toBe(9);
   });
 });

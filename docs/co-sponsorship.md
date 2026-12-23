@@ -50,7 +50,8 @@ Governor proposal created via propose_via_registry()
 | `withdraw_co_sponsorship` | `(sponsor: Address, draft_id: u64)` | Withdraws a previously pledged co-sponsorship and decreases the draft's total power. | `sponsor` |
 | `finalize_draft` | `(caller: Address, draft_id: u64) -> u64` | Verifies live co-sponsor power against governor's effective threshold and promotes draft into a proposal. | `caller` (must be `draft.creator`) |
 | `cancel_draft` | `(caller: Address, draft_id: u64)` | Cancels an open draft. | `caller` (must be `draft.creator` or `admin`) |
-| `get_draft` | `(draft_id: u64) -> ProposalDraft` | Reads a proposal draft by ID; emits `DraftExpired` lazily if the draft has passed its expiry ledger. | None (read-only) |
+| `get_draft` | `(draft_id: u64) -> ProposalDraft` | Reads a proposal draft by ID. | None (read-only) |
+| `mark_expired` | `(draft_id: u64)` | Permissionlessly marks an expired draft and emits `DraftExpired` once. | None |
 | `get_active_drafts` | `(offset: u64, limit: u64) -> Vec<ProposalDraft>` | Returns a paginated list of drafts that are not finalized, cancelled, or expired. | None (read-only) |
 | `get_co_sponsor_power` | `(draft_id: u64, sponsor: Address) -> i128` | Reads the recorded pledged voting power for a specific sponsor on a draft. | None (read-only) |
 | `draft_threshold_met` | `(draft_id: u64) -> bool` | Checks whether the draft's total power meets the governor's base proposal threshold. | None (read-only) |
@@ -72,7 +73,7 @@ The contract publishes structured events for indexers, frontends, and client SDK
 | `("CoSponsorshipWithdrawn", sponsor: Address)` | `(draft_id: u64, power: i128, total_power: i128)` | A sponsor removes their pledge via `withdraw_co_sponsorship`. |
 | `("DraftFinalized",)` | `(draft_id: u64, proposal_id: u64)` | Draft meets threshold and promotes to proposal via `finalize_draft`. |
 | `("DraftCancelled",)` | `(draft_id: u64, caller: Address)` | Draft is cancelled by its creator or admin via `cancel_draft`. |
-| `("DraftExpired",)` | `(draft_id: u64, expired_at_ledger: u32)` | Draft is read via `get_draft` after its `expiry_ledger` has passed. |
+| `("DraftExpired",)` | `(draft_id: u64, expired_at_ledger: u32)` | Draft is marked expired via `mark_expired` after its `expiry_ledger` has passed. |
 
 ## Errors
 

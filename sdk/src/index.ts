@@ -23,6 +23,16 @@ export { DelegationSigClient } from "./delegation-sig";
 export type { DelegationSigConfig, DelegationTxResult } from "./delegation-sig";
 export { FactoryClient } from "./factory";
 export type { GovernorEntry, DeploySettings } from "./factory";
+export {
+  parseGovernorDeployedEvent,
+  parseWasmHashesUpdatedEvent,
+  parseNativeTokenUpdatedEvent,
+} from "./events";
+export type {
+  GovernorDeployedEventData,
+  WasmHashesUpdatedEventData,
+  NativeTokenUpdatedEventData,
+} from "./events";
 export { TimelockClient } from "./timelock";
 export type { TimelockOperation, TimelockBatchOperation } from "./timelock";
 export { TreasuryClient } from "./treasury";
@@ -35,12 +45,19 @@ export { WrapperClient } from "./wrapper";
 export type { WrapperConfig } from "./wrapper";
 export { CoSponsorshipClient } from "./coSponsorship";
 export type { CoSponsorshipConfig } from "./coSponsorship";
-export { SignalingClient, canonicalSignalPayload, sep53Digest } from "./signaling";
+export { SignalingClient, canonicalSignalPayload, sep53Digest, sep53DigestSync } from "./signaling";
+export { BackendAuthClient } from "./backendAuth";
 export { ProposalBondsClient } from "./proposalBonds";
 export type { ProposalBondsConfig } from "./proposalBonds";
 export { VotingRewardsClient } from "./votingRewards";
 export type { VotingRewardsConfig } from "./votingRewards";
-export { TreasuryStrategiesClient } from "./treasuryStrategies";
+export {
+  TreasuryStrategiesClient,
+  encodeTreasuryStrategiesRegisterArgs,
+  encodeTreasuryStrategiesUpdateArgs,
+  encodeTreasuryStrategiesReactivateArgs,
+  encodeTreasuryStrategiesDeactivateArgs,
+} from "./treasuryStrategies";
 export type { TreasuryStrategiesConfig } from "./treasuryStrategies";
 export {
   TreasuryStreamsClient,
@@ -134,6 +151,10 @@ export {
   subscribeToFailedOpSkipped,
   subscribeToBatchFullyComplete,
   subscribeToResultAnchored,
+  subscribeToWrapperWrapped,
+  subscribeToWrapperUnwrapped,
+  subscribeToWrapperDelegate,
+  subscribeToWithdrawalLocked,
 } from "./events";
 export type {
   SorobanEvent,
@@ -184,6 +205,10 @@ export type {
   FailedOpRetriedEventData,
   FailedOpSkippedEventData,
   BatchFullyCompleteEventData,
+  WrapperWrappedEventData,
+  WrapperUnwrappedEventData,
+  WrapperDelegateEventData,
+  WithdrawalLockedEventData,
 } from "./events";
 export {
   parseProposalCreatedEvent,
@@ -232,6 +257,10 @@ export {
   parseFailedOpRetriedEvent,
   parseFailedOpSkippedEvent,
   parseBatchFullyCompleteEvent,
+  parseWrapperWrappedEvent,
+  parseWrapperUnwrappedEvent,
+  parseWrapperDelegateEvent,
+  parseWithdrawalLockedEvent,
 } from "./events";
 export * from "./types";
 export { ConvictionVotingClient } from "./convictionVoting";
@@ -241,11 +270,13 @@ export { streamEvents } from "./streamEvents";
 export type { IndexerEvent, WsEventType, StreamEventsOptions, UnsubscribeFn } from "./streamEvents";
 export {
   parseLiquidityAddedEvent, parseLiquidityRemovedEvent, parseSwapEvent, parsePoolFeeUpdatedEvent,
+  parsePoolCreatedEvent, parsePoolInitializedEvent,
   subscribeToLiquidityAdded, subscribeToLiquidityRemoved, subscribeToSwap, subscribeToPoolFeeUpdated,
+  subscribeToPoolCreated, subscribeToPoolInitialized,
   parseEpochSweptEvent, parseAdminSetEvent, parseEpochDurationUpdatedEvent, parseEscrowConfigUpdatedEvent,
   subscribeToEpochSwept, subscribeToAdminSet, subscribeToEpochDurationUpdated, subscribeToEscrowConfigUpdated,
 } from "./events";
-export type { LiquidityAddedEventData, LiquidityRemovedEventData, SwapEventData, PoolFeeUpdatedEventData, EpochSweptEventData, AdminSetEventData, EpochDurationUpdatedEventData, EscrowConfigUpdatedEventData } from "./events";
+export type { LiquidityAddedEventData, LiquidityRemovedEventData, SwapEventData, PoolFeeUpdatedEventData, PoolCreatedEventData, PoolInitializedEventData, EpochSweptEventData, AdminSetEventData, EpochDurationUpdatedEventData, EscrowConfigUpdatedEventData } from "./events";
 export { AmendmentsClient } from "./amendments";
 export type { ProposalAmendment, AmendmentInput, JsonMergePatch } from "./amendments";
 
@@ -288,6 +319,8 @@ export {
   subscribeToBondLocked,
   parseBondRefundedEvent,
   subscribeToBondRefunded,
+  parseBondReleasedEvent,
+  subscribeToBondReleased,
   parseBondSlashedEvent,
   subscribeToBondSlashed,
   parseBondAmountUpdatedEvent,
@@ -302,6 +335,22 @@ export {
   subscribeToRecurringStreamResumed,
   parseRecurringStreamCancelledEvent,
   subscribeToRecurringStreamCancelled,
+  parseRecurringStreamCompletedEvent,
+  subscribeToRecurringStreamCompleted,
+  parseConvictionProposalCreatedEvent,
+  subscribeToConvictionProposalCreated,
+  parseConvictionStakeUpdatedEvent,
+  subscribeToConvictionStakeUpdated,
+  parseConvictionUpdatedEvent,
+  subscribeToConvictionUpdated,
+  parseConvictionProposalExecutedEvent,
+  subscribeToConvictionProposalExecuted,
+  parseConvictionProposalCancelledEvent,
+  subscribeToConvictionProposalCancelled,
+  parseConvictionConfigUpdatedEvent,
+  subscribeToConvictionConfigUpdated,
+  parseConvictionAdminChangedEvent,
+  subscribeToConvictionAdminChanged,
 } from "./events";
 export type {
   OptimisticProposalCreatedEventData,
@@ -321,6 +370,7 @@ export type {
   StrategyWithdrawalClaimedEventData,
   BondLockedEventData,
   BondRefundedEventData,
+  BondReleasedEventData,
   BondSlashedEventData,
   BondAmountUpdatedEventData,
   RecurringStreamCreatedEventData,
@@ -328,4 +378,12 @@ export type {
   RecurringStreamPausedEventData,
   RecurringStreamResumedEventData,
   RecurringStreamCancelledEventData,
+  RecurringStreamCompletedEventData,
+  ConvictionProposalCreatedEventData,
+  ConvictionStakeUpdatedEventData,
+  ConvictionUpdatedEventData,
+  ConvictionProposalExecutedEventData,
+  ConvictionProposalCancelledEventData,
+  ConvictionConfigUpdatedEventData,
+  ConvictionAdminChangedEventData,
 } from "./events";

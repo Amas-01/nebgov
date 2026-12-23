@@ -68,6 +68,7 @@ pub enum DataKey {
     MaxCoSponsors,
     DraftCount,
     DraftList,
+    ActiveDraftList,
     Draft(u64),
     DraftCoSponsor(u64, Address),
     DraftToProposal(u64),
@@ -76,6 +77,8 @@ pub enum DataKey {
 
 const MAX_CALLDATA_SIZE: u32 = 10_000;
 const MAX_CALLDATA_COUNT: u32 = 10;
+const DRAFT_TTL_THRESHOLD: u32 = 100_000;
+const DRAFT_TTL_EXTEND: u32 = 300_000;
 
 #[contract]
 pub struct CoSponsorshipContract;
@@ -104,6 +107,9 @@ impl CoSponsorshipContract {
         if env.storage().instance().has(&DataKey::Admin) {
             env.panic_with_error(CoSponsorshipError::AlreadyInitialized);
         }
+        if draft_expiry_ledgers == 0 || max_co_sponsors == 0 {
+            env.panic_with_error(CoSponsorshipError::InvalidConfiguration);
+        }
         env.storage().instance().set(&DataKey::Admin, &admin);
         env.storage().instance().set(&DataKey::Governor, &governor);
         env.storage()
@@ -119,6 +125,19 @@ impl CoSponsorshipContract {
         env.storage()
             .persistent()
             .set(&DataKey::DraftList, &Vec::<u64>::new(&env));
+        env.storage()
+            .persistent()
+            .set(&DataKey::ActiveDraftList, &Vec::<u64>::new(&env));
+        env.storage().persistent().extend_ttl(
+            &DataKey::DraftList,
+            DRAFT_TTL_THRESHOLD,
+            DRAFT_TTL_EXTEND,
+        );
+        env.storage().persistent().extend_ttl(
+            &DataKey::ActiveDraftList,
+            DRAFT_TTL_THRESHOLD,
+            DRAFT_TTL_EXTEND,
+        );
     }
 
     fn must_get_draft(env: &Env, draft_id: u64) -> ProposalDraft {
@@ -156,25 +175,34 @@ impl CoSponsorshipContract {
         (powers, total)
     }
 
-    /// Lazily emit `DraftExpired` the first time an expired, non-terminal
-    /// draft is read via `get_draft` — events published from a panicking
-    /// call are rolled back, so expiry can only be observed (and only needs
-    /// flagging) from a successful read.
-    fn emit_draft_expired_if_needed(env: &Env, draft: &ProposalDraft) {
-        let already_emitted: bool = env
+    fn remove_active_draft(env: &Env, draft_id: u64) {
+        let mut active: Vec<u64> = env
             .storage()
             .persistent()
-            .get(&DataKey::DraftExpiredEmitted(draft.id))
-            .unwrap_or(false);
-        if already_emitted || draft.finalized || draft.cancelled {
-            return;
+            .get(&DataKey::ActiveDraftList)
+            .unwrap_or(Vec::new(env));
+        for i in 0..active.len() {
+            if active.get(i) == Some(draft_id) {
+                active.remove(i);
+                break;
+            }
         }
-        if env.ledger().sequence() > draft.expiry_ledger {
-            events::emit_draft_expired(env, draft.id, draft.expiry_ledger);
-            env.storage()
-                .persistent()
-                .set(&DataKey::DraftExpiredEmitted(draft.id), &true);
-        }
+        env.storage()
+            .persistent()
+            .set(&DataKey::ActiveDraftList, &active);
+        env.storage().persistent().extend_ttl(
+            &DataKey::ActiveDraftList,
+            DRAFT_TTL_THRESHOLD,
+            DRAFT_TTL_EXTEND,
+        );
+    }
+
+    fn extend_draft_ttl(env: &Env, draft_id: u64) {
+        env.storage().persistent().extend_ttl(
+            &DataKey::Draft(draft_id),
+            DRAFT_TTL_THRESHOLD,
+            DRAFT_TTL_EXTEND,
+        );
     }
 
     /// Create a draft pre-proposal. Unlike a direct governor `propose()`
@@ -250,25 +278,11 @@ impl CoSponsorshipContract {
         env.storage()
             .persistent()
             .set(&DataKey::Draft(draft_id), &draft);
-        env.storage().persistent().extend_ttl(
-            &DataKey::Draft(draft_id),
-            expiry_ledgers.saturating_add(1000),
-            expiry_ledgers.saturating_add(1000),
-        );
+        Self::extend_draft_ttl(&env, draft_id);
         env.storage()
             .instance()
             .set(&DataKey::DraftCount, &draft_id);
 
-        // Append to DraftList. This operation reads and rewrites the entire
-        // historical list of draft IDs on every create_draft call. DraftList
-        // is never pruned, even for long-finalized, cancelled, or expired
-        // drafts, so this grows unboundedly and the cost (CPU/fee) of every
-        // create_draft call increases linearly with the total number of drafts
-        // ever created. Fine at current scale; if draft volume grows this
-        // should move to an indexer-first design (the indexer already tracks
-        // every draft via events) with a bounded on-chain DraftCount for
-        // iteration only when off-chain data isn't available, or periodic
-        // compaction to drop terminal draft IDs.
         let mut draft_list: Vec<u64> = env
             .storage()
             .persistent()
@@ -278,6 +292,26 @@ impl CoSponsorshipContract {
         env.storage()
             .persistent()
             .set(&DataKey::DraftList, &draft_list);
+        env.storage().persistent().extend_ttl(
+            &DataKey::DraftList,
+            DRAFT_TTL_THRESHOLD,
+            DRAFT_TTL_EXTEND,
+        );
+
+        let mut active_draft_list: Vec<u64> = env
+            .storage()
+            .persistent()
+            .get(&DataKey::ActiveDraftList)
+            .unwrap_or(Vec::new(&env));
+        active_draft_list.push_back(draft_id);
+        env.storage()
+            .persistent()
+            .set(&DataKey::ActiveDraftList, &active_draft_list);
+        env.storage().persistent().extend_ttl(
+            &DataKey::ActiveDraftList,
+            DRAFT_TTL_THRESHOLD,
+            DRAFT_TTL_EXTEND,
+        );
 
         events::emit_draft_created(&env, &draft);
 
@@ -332,9 +366,15 @@ impl CoSponsorshipContract {
         env.storage()
             .persistent()
             .set(&DataKey::DraftCoSponsor(draft_id, sponsor.clone()), &power);
+        env.storage().persistent().extend_ttl(
+            &DataKey::DraftCoSponsor(draft_id, sponsor.clone()),
+            DRAFT_TTL_THRESHOLD,
+            DRAFT_TTL_EXTEND,
+        );
         env.storage()
             .persistent()
             .set(&DataKey::Draft(draft_id), &draft);
+        Self::extend_draft_ttl(&env, draft_id);
 
         events::emit_co_sponsored(&env, draft_id, &sponsor, power, draft.total_power);
     }
@@ -381,6 +421,7 @@ impl CoSponsorshipContract {
         env.storage()
             .persistent()
             .set(&DataKey::Draft(draft_id), &draft);
+        Self::extend_draft_ttl(&env, draft_id);
 
         events::emit_co_sponsorship_withdrawn(&env, draft_id, &sponsor, pledged, draft.total_power);
     }
@@ -460,14 +501,26 @@ impl CoSponsorshipContract {
                 .unwrap_or_else(|| env.panic_with_error(CoSponsorshipError::IndexOutOfBounds));
             env.storage()
                 .persistent()
-                .set(&DataKey::DraftCoSponsor(draft_id, sponsor), &power);
+                .set(&DataKey::DraftCoSponsor(draft_id, sponsor.clone()), &power);
+            env.storage().persistent().extend_ttl(
+                &DataKey::DraftCoSponsor(draft_id, sponsor.clone()),
+                DRAFT_TTL_THRESHOLD,
+                DRAFT_TTL_EXTEND,
+            );
         }
         env.storage()
             .persistent()
             .set(&DataKey::Draft(draft_id), &draft);
+        Self::extend_draft_ttl(&env, draft_id);
         env.storage()
             .persistent()
             .set(&DataKey::DraftToProposal(draft_id), &proposal_id);
+        env.storage().persistent().extend_ttl(
+            &DataKey::DraftToProposal(draft_id),
+            DRAFT_TTL_THRESHOLD,
+            DRAFT_TTL_EXTEND,
+        );
+        Self::remove_active_draft(&env, draft_id);
 
         events::emit_draft_finalized(&env, draft_id, proposal_id);
 
@@ -496,53 +549,90 @@ impl CoSponsorshipContract {
         env.storage()
             .persistent()
             .set(&DataKey::Draft(draft_id), &draft);
+        Self::extend_draft_ttl(&env, draft_id);
+        Self::remove_active_draft(&env, draft_id);
 
         events::emit_draft_cancelled(&env, draft_id, &caller);
+    }
+
+    /// Permissionlessly mark a draft expired, emitting `DraftExpired` once.
+    pub fn mark_expired(env: Env, draft_id: u64) {
+        extend_instance_ttl(&env);
+        let draft = Self::must_get_draft(&env, draft_id);
+        if draft.finalized || draft.cancelled {
+            env.panic_with_error(CoSponsorshipError::DraftClosed);
+        }
+        if env.ledger().sequence() <= draft.expiry_ledger {
+            env.panic_with_error(CoSponsorshipError::DraftNotExpired);
+        }
+        let already_emitted: bool = env
+            .storage()
+            .persistent()
+            .get(&DataKey::DraftExpiredEmitted(draft_id))
+            .unwrap_or(false);
+        if already_emitted {
+            return;
+        }
+        events::emit_draft_expired(&env, draft_id, draft.expiry_ledger);
+        env.storage()
+            .persistent()
+            .set(&DataKey::DraftExpiredEmitted(draft_id), &true);
+        env.storage().persistent().extend_ttl(
+            &DataKey::DraftExpiredEmitted(draft_id),
+            DRAFT_TTL_THRESHOLD,
+            DRAFT_TTL_EXTEND,
+        );
+        Self::remove_active_draft(&env, draft_id);
     }
 
     /// Get a draft by id.
     pub fn get_draft(env: Env, draft_id: u64) -> ProposalDraft {
         extend_instance_ttl(&env);
-        let draft = Self::must_get_draft(&env, draft_id);
-        Self::emit_draft_expired_if_needed(&env, &draft);
-        draft
+        Self::must_get_draft(&env, draft_id)
     }
 
-    /// Get a paginated slice of drafts in creation-id order.
-    /// Paginate over drafts that are neither finalized, cancelled, nor
-    /// expired — `offset`/`limit` apply to this filtered set, not raw
-    /// storage order, so this scans the full draft list each call. Fine at
-    /// current scale; if draft volume grows this should move to an
-    /// indexer-backed query instead (see `proposals_count_by_state` in the
-    /// governor contract for the equivalent trade-off already made there).
+    /// Get a paginated slice of open drafts.
     pub fn get_active_drafts(env: Env, offset: u64, limit: u64) -> Vec<ProposalDraft> {
         extend_instance_ttl(&env);
         let draft_list: Vec<u64> = env
             .storage()
             .persistent()
-            .get(&DataKey::DraftList)
+            .get(&DataKey::ActiveDraftList)
             .unwrap_or(Vec::new(&env));
         let current = env.ledger().sequence();
 
         let mut result: Vec<ProposalDraft> = Vec::new(&env);
         let mut active_seen: u64 = 0;
+        let mut retained: Vec<u64> = Vec::new(&env);
         for i in 0..draft_list.len() {
-            // Cannot fail in standard iteration as 0 <= i < draft_list.len()
             let draft_id = draft_list
                 .get(i)
                 .unwrap_or_else(|| env.panic_with_error(CoSponsorshipError::IndexOutOfBounds));
-            let draft = Self::must_get_draft(&env, draft_id);
+            let Some(draft): Option<ProposalDraft> =
+                env.storage().persistent().get(&DataKey::Draft(draft_id))
+            else {
+                continue;
+            };
             if draft.finalized || draft.cancelled || current > draft.expiry_ledger {
                 continue;
             }
+            retained.push_back(draft_id);
             if active_seen >= offset {
                 if (result.len() as u64) >= limit {
-                    break;
+                    continue;
                 }
                 result.push_back(draft);
             }
             active_seen += 1;
         }
+        env.storage()
+            .persistent()
+            .set(&DataKey::ActiveDraftList, &retained);
+        env.storage().persistent().extend_ttl(
+            &DataKey::ActiveDraftList,
+            DRAFT_TTL_THRESHOLD,
+            DRAFT_TTL_EXTEND,
+        );
         result
     }
 
@@ -555,8 +645,8 @@ impl CoSponsorshipContract {
             .unwrap_or(0)
     }
 
-    /// Check whether a draft's accumulated co-sponsor power meets the
-    /// governor's current proposal threshold.
+    /// Check whether a draft's current co-sponsor power meets the
+    /// creator's current effective proposal threshold.
     pub fn draft_threshold_met(env: Env, draft_id: u64) -> bool {
         extend_instance_ttl(&env);
         let draft = Self::must_get_draft(&env, draft_id);
@@ -565,20 +655,16 @@ impl CoSponsorshipContract {
             .instance()
             .get(&DataKey::Governor)
             .unwrap_or_else(|| env.panic_with_error(CoSponsorshipError::NotInitialized));
-        let threshold = GovernorClient::new(&env, &governor).proposal_threshold();
-        draft.total_power >= threshold
-    }
-
-    /// Public method to explicitly trigger NotInitialized error when contract is not initialized.
-    pub fn check_not_initialized(env: Env) {
-        if !env.storage().instance().has(&DataKey::Admin) {
-            env.panic_with_error(CoSponsorshipError::NotInitialized);
-        }
-    }
-
-    /// Public method to explicitly trigger IndexOutOfBounds error for testing / validation.
-    pub fn check_index_out_of_bounds(env: Env) {
-        env.panic_with_error(CoSponsorshipError::IndexOutOfBounds);
+        let votes_token: Address = env
+            .storage()
+            .instance()
+            .get(&DataKey::VotesToken)
+            .unwrap_or_else(|| env.panic_with_error(CoSponsorshipError::NotInitialized));
+        let (_, current_power) =
+            Self::compute_current_co_sponsor_power(&env, &votes_token, &draft.co_sponsors);
+        let threshold =
+            GovernorClient::new(&env, &governor).get_effective_threshold(&draft.creator);
+        current_power >= threshold
     }
 
     pub fn set_governor(env: Env, governor: Address) {
@@ -589,7 +675,13 @@ impl CoSponsorshipContract {
             .get(&DataKey::Admin)
             .unwrap_or_else(|| env.panic_with_error(CoSponsorshipError::NotInitialized));
         admin.require_auth();
+        let old_governor: Address = env
+            .storage()
+            .instance()
+            .get(&DataKey::Governor)
+            .unwrap_or_else(|| env.panic_with_error(CoSponsorshipError::NotInitialized));
         env.storage().instance().set(&DataKey::Governor, &governor);
+        events::emit_governor_updated(&env, &old_governor, &governor);
     }
 
     pub fn set_votes_token(env: Env, votes_token: Address) {
@@ -600,9 +692,15 @@ impl CoSponsorshipContract {
             .get(&DataKey::Admin)
             .unwrap_or_else(|| env.panic_with_error(CoSponsorshipError::NotInitialized));
         admin.require_auth();
+        let old_votes_token: Address = env
+            .storage()
+            .instance()
+            .get(&DataKey::VotesToken)
+            .unwrap_or_else(|| env.panic_with_error(CoSponsorshipError::NotInitialized));
         env.storage()
             .instance()
             .set(&DataKey::VotesToken, &votes_token);
+        events::emit_votes_token_updated(&env, &old_votes_token, &votes_token);
     }
 
     pub fn set_draft_expiry_ledgers(env: Env, draft_expiry_ledgers: u32) {
@@ -613,9 +711,22 @@ impl CoSponsorshipContract {
             .get(&DataKey::Admin)
             .unwrap_or_else(|| env.panic_with_error(CoSponsorshipError::NotInitialized));
         admin.require_auth();
+        if draft_expiry_ledgers == 0 {
+            env.panic_with_error(CoSponsorshipError::InvalidConfiguration);
+        }
+        let old_draft_expiry_ledgers: u32 = env
+            .storage()
+            .instance()
+            .get(&DataKey::DraftExpiryLedgers)
+            .unwrap_or_else(|| env.panic_with_error(CoSponsorshipError::NotInitialized));
         env.storage()
             .instance()
             .set(&DataKey::DraftExpiryLedgers, &draft_expiry_ledgers);
+        events::emit_draft_expiry_ledgers_updated(
+            &env,
+            old_draft_expiry_ledgers,
+            draft_expiry_ledgers,
+        );
     }
 
     pub fn set_max_co_sponsors(env: Env, max_co_sponsors: u32) {
@@ -626,9 +737,18 @@ impl CoSponsorshipContract {
             .get(&DataKey::Admin)
             .unwrap_or_else(|| env.panic_with_error(CoSponsorshipError::NotInitialized));
         admin.require_auth();
+        if max_co_sponsors == 0 {
+            env.panic_with_error(CoSponsorshipError::InvalidConfiguration);
+        }
+        let old_max_co_sponsors: u32 = env
+            .storage()
+            .instance()
+            .get(&DataKey::MaxCoSponsors)
+            .unwrap_or_else(|| env.panic_with_error(CoSponsorshipError::NotInitialized));
         env.storage()
             .instance()
             .set(&DataKey::MaxCoSponsors, &max_co_sponsors);
+        events::emit_max_co_sponsors_updated(&env, old_max_co_sponsors, max_co_sponsors);
     }
 }
 

@@ -307,6 +307,8 @@ The indexer processes events from multiple contracts. Event topics are normalize
 | `LiquidityRemoved` | Liquidity removed from pool | `liquidity_events` |
 | `Swap` | Token swap executed | `swap_events` |
 | `PoolFeeUpdated` | Pool fee updated | `pool_fee_updates` |
+| `PoolCreated` | Pool token pair registered (`create_pool`) | `liquidity_pools` |
+| `PoolInitialized` | Pool initialized with its starting fee (`initialize_pool`) | `liquidity_pools` |
 
 ### Event Schemas
 
@@ -923,8 +925,9 @@ The indexer exposes the event history written by the liquidity contract:
 - `GET /liquidity/events` — liquidity additions and removals.
 - `GET /liquidity/swaps` — swaps with input/output amounts and fees.
 - `GET /liquidity/fee-updates` — pool fee changes.
+- `GET /liquidity/pools` — pools from `PoolCreated` / `PoolInitialized`, one row per normalized outcome pair (`outcome_a < outcome_b`) with `token_a`, `token_b`, `created_ledger`, `initial_fee_bps` and `initialized_ledger`. Either half is `null` until its event is indexed; current fees are in `/liquidity/fee-updates`.
 
-All three endpoints support `limit` (default 50, max 200) and `offset`
+All four endpoints support `limit` (default 50, max 200) and `offset`
 pagination and return `{ data, pagination }`.
 
 ### Leaderboard
@@ -1005,6 +1008,8 @@ ws.send(JSON.stringify({
 | `liquidity_removed` | `provider`, `outcome_a`, `outcome_b`, `amount_a`, `amount_b`, `lp_tokens`, `ledger` |
 | `swap` | `trader`, `outcome_in`, `outcome_out`, `amount_in`, `amount_out`, `fee`, `ledger` |
 | `pool_fee_updated` | `outcome_a`, `outcome_b`, `old_fee_bps`, `new_fee_bps`, `ledger` |
+| `pool_created` | `outcome_a`, `outcome_b`, `token_a`, `token_b`, `ledger` |
+| `pool_initialized` | `outcome_a`, `outcome_b`, `fee_bps`, `ledger` |
 | `stream_created` | `stream_id`, `name`, `owner`, `ledger` |
 | `stream_spend` | `stream_id`, `recipient`, `amount`, `ledger` |
 | `stream_batch` | `stream_id`, `total_amount`, `recipient_count`, `ledger` |

@@ -30,6 +30,8 @@ const TOPIC_MAP: Record<string, string> = {
   del_chsh: "DelegateChanged",
   config_updated: "ConfigUpdated",
   upgraded: "GovernorUpgraded",
+  pauser_changed: "PauserChanged",
+  admin_changed: "AdminChanged",
   // New-form (already canonical — identity mappings keep the map exhaustive)
   ProposalCreated: "ProposalCreated",
   VoteCast: "VoteCast",
@@ -40,11 +42,16 @@ const TOPIC_MAP: Record<string, string> = {
   DelegateChanged: "DelegateChanged",
   ConfigUpdated: "ConfigUpdated",
   GovernorUpgraded: "GovernorUpgraded",
+  GovernorDeployed: "GovernorDeployed",
+  WasmHashesUpdated: "WasmHashesUpdated",
+  NativeTokenUpdated: "NativeTokenUpdated",
   ReputationUpdated: "ReputationUpdated",
   EffectiveThresholdChanged: "EffectiveThresholdChanged",
   DelegatedBySig: "DelegatedBySig",
   PermitsInvalidated: "PermitsInvalidated",
   RelayerWhitelistUpdated: "RelayerWhitelistUpdated",
+  PauserChanged: "PauserChanged",
+  AdminChanged: "AdminChanged",
   stream_created: "stream_created",
   stream_spend: "stream_spend",
   stream_batch: "stream_batch",
@@ -60,6 +67,8 @@ const TOPIC_MAP: Record<string, string> = {
   MembershipRotated: "MembershipRotated",
   ThresholdUpdated: "ThresholdUpdated",
   ActionTtlUpdated: "ActionTtlUpdated",
+  Wrapped: "Wrapped",
+  Unwrapped: "Unwrapped",
 };
 
 export interface IndexerConfig {
@@ -77,6 +86,7 @@ export interface IndexerConfig {
   convictionVotingAddress?: string;
   signalAnchorAddress?: string;
   treasuryStrategiesAddress?: string;
+  treasuryStreamsAddress?: string;
   optimisticGovernorAddress?: string;
   voteEscrowAddress?: string;
   guardianCouncilAddress?: string;
@@ -119,20 +129,27 @@ export async function processEvents(
     if (config.timelockAddress) contractIds.push(config.timelockAddress);
     if (config.convictionVotingAddress) contractIds.push(config.convictionVotingAddress);
     if (config.signalAnchorAddress) contractIds.push(config.signalAnchorAddress);
+    if (config.treasuryStrategiesAddress)
+      contractIds.push(config.treasuryStrategiesAddress);
+    if (config.treasuryStreamsAddress)
+      contractIds.push(config.treasuryStreamsAddress);
     if (config.optimisticGovernorAddress)
       contractIds.push(config.optimisticGovernorAddress);
     if (config.voteEscrowAddress) contractIds.push(config.voteEscrowAddress);
     if (config.guardianCouncilAddress)
       contractIds.push(config.guardianCouncilAddress);
 
+    const filters = [];
+    for (let i = 0; i < contractIds.length; i += 5) {
+      filters.push({
+        type: "contract" as const,
+        contractIds: contractIds.slice(i, i + 5),
+      });
+    }
+
     const response = await server.getEvents({
       startLedger,
-      filters: [
-        {
-          type: "contract",
-          contractIds,
-        },
-      ],
+      filters,
       limit: 200,
     });
 
@@ -204,6 +221,11 @@ export async function processEvents(
         config.treasuryStrategiesAddress &&
         contractId === config.treasuryStrategiesAddress
       );
+      const isTreasuryStreams = !!(
+        contractId &&
+        config.treasuryStreamsAddress &&
+        contractId === config.treasuryStreamsAddress
+      );
       const isOptimisticGovernor = !!(
         contractId &&
         config.optimisticGovernorAddress &&
@@ -249,6 +271,33 @@ export async function processEvents(
                 config.treasuryStateReader,
               );
               break;
+            case "ActionProposed_Treasury":
+              await handleTreasuryActionProposed(event, topics);
+              break;
+            case "ActionApproved_Treasury":
+              await handleTreasuryActionApproved(event, topics);
+              break;
+            case "ApprovalRevoked_Treasury":
+              await handleTreasuryApprovalRevoked(event, topics);
+              break;
+            case "ActionExecuted_Treasury":
+              await handleTreasuryActionExecuted(event, topics);
+              break;
+            case "ActionCancelled_Treasury":
+              await handleTreasuryActionCancelled(event, topics);
+              break;
+            case "SignerSlashed":
+              await handleTreasurySignerSlashed(event, topics);
+              break;
+            case "SignerUnslashed":
+              await handleTreasurySignerUnslashed(event, topics);
+              break;
+            case "OwnershipProposed":
+              await handleTreasuryOwnershipProposed(event, topics);
+              break;
+            case "OwnershipTransferred":
+              await handleTreasuryOwnershipTransferred(event, topics);
+              break;
             default:
               break;
           }
@@ -256,11 +305,16 @@ export async function processEvents(
           switch (eventType) {
             case "deposit":
             case "Deposit":
+            case "Wrapped":
               await handleWrapperDeposit(event, topics);
               break;
             case "withdraw":
             case "Withdraw":
+            case "Unwrapped":
               await handleWrapperWithdraw(event, topics);
+              break;
+            case "lock_wd":
+              await handleWrapperWithdrawalLock(event, topics);
               break;
             case "DelegateChanged":
               await handleDelegateChanged(event, topics);
@@ -281,6 +335,12 @@ export async function processEvents(
               break;
             case "PoolFeeUpdated":
               await handlePoolFeeUpdated(event, topics);
+              break;
+            case "PoolCreated":
+              await handlePoolCreated(event, topics);
+              break;
+            case "PoolInitialized":
+              await handlePoolInitialized(event, topics);
               break;
             default:
               break;
@@ -319,6 +379,9 @@ export async function processEvents(
             case "BondSlashed":
               await handleBondSlashed(event, topics);
               break;
+            case "BondAmountUpdated":
+              await handleBondAmountUpdated(event, topics);
+              break;
             default:
               break;
           }
@@ -350,6 +413,18 @@ export async function processEvents(
               break;
             case "SplitUndelegated":
               await handleSplitUndelegated(event, topics);
+              break;
+            case "pruned":
+              await handleTokenVotesPruned(event, topics);
+              break;
+            case "ret_set":
+              await handleTokenVotesRetentionSet(event, topics);
+              break;
+            case "v_active":
+              await handleTokenVotesActiveVotes(event, topics);
+              break;
+            case "del_revk":
+              await handleTokenVotesDelegationRevoked(event, topics);
               break;
             default:
               break;
@@ -435,12 +510,28 @@ export async function processEvents(
             default:
               break;
           }
+        } else if (isTreasuryStreams) {
+          handleTreasuryStreamsEvent(event, eventType, topics);
         } else if (isOptimisticGovernor) {
           await handleOptimisticGovernorEvent(event, eventType, topics);
         } else if (isVoteEscrow) {
           await handleVoteEscrowEvent(event, eventType, topics);
         } else if (isGuardianCouncil) {
           await handleGuardianCouncilEvent(event, eventType, topics);
+        } else if (isGovernorFactory) {
+          switch (eventType) {
+            case "GovernorDeployed":
+              await handleGovernorDeployed(event, topics);
+              break;
+            case "WasmHashesUpdated":
+              await handleWasmHashesUpdated(event);
+              break;
+            case "NativeTokenUpdated":
+              await handleNativeTokenUpdated(event);
+              break;
+            default:
+              break;
+          }
         } else {
           switch (eventType) {
             case "ProposalCreated":
@@ -475,6 +566,9 @@ export async function processEvents(
               break;
             case "EffectiveThresholdChanged":
               await handleEffectiveThresholdChanged(event, topics);
+              break;
+            case "PauserChanged":
+              await handlePauserChanged(event, topics);
               break;
             default:
               break;
@@ -558,6 +652,17 @@ async function handleConvictionEvent(
         [proposalId],
       );
       break;
+    case "AdminChanged": {
+      const oldAdmin = values[0] ? String(values[0]) : null;
+      const newAdmin = values[1] ? String(values[1]) : null;
+      await handleConvictionAdminChanged(event, oldAdmin, newAdmin);
+      break;
+    }
+    case "ConfigUpdated": {
+      const configData = values[0] ? (typeof values[0] === "object" ? stringifyJson(values[0]) : String(values[0])) : null;
+      await handleConvictionConfigUpdated(event, configData);
+      break;
+    }
     default:
       return;
   }
@@ -568,6 +673,8 @@ async function handleConvictionEvent(
     ConvictionUpdated: "conviction_conviction_updated",
     ProposalExecuted: "conviction_proposal_executed",
     ProposalCancelled: "conviction_proposal_cancelled",
+    AdminChanged: "conviction_admin_changed",
+    ConfigUpdated: "conviction_config_updated",
   };
   broadcast({
     type: wsTypes[eventType],
@@ -638,22 +745,58 @@ async function handleOptimisticGovernorEvent(
         [proposalId],
       );
       break;
+    case "ProposalExpired":
+      await pool.query(
+        "UPDATE optimistic_proposals SET state = 'expired', expired_at_ledger = $2, updated_at = NOW() WHERE proposal_id = $1",
+        [proposalId, event.ledger],
+      );
+      break;
+    case "BondReleased": {
+      const amount = String(values[0]);
+      const recipient = String(values[1]);
+      await pool.query(
+        "UPDATE optimistic_proposals SET bond_released_amount = $2, bond_released_recipient = $3, updated_at = NOW() WHERE proposal_id = $1",
+        [proposalId, amount, recipient],
+      );
+      break;
+    }
+    case "BondSlashed": {
+      const amount = String(values[0]);
+      const recipient = String(values[1]);
+      await pool.query(
+        "UPDATE optimistic_proposals SET bond_slashed_amount = $2, bond_slashed_recipient = $3, updated_at = NOW() WHERE proposal_id = $1",
+        [proposalId, amount, recipient],
+      );
+      break;
+    }
+    case "ConfigUpdated":
+    case "BondConfigUpdated":
+    case "AdminUpdated":
+      break;
     default:
       return;
   }
   invalidatePattern("optimistic:");
-  const wsTypes: Record<string, WsEventType> = {
+  const wsTypes: Record<string, WsEventType | undefined> = {
     ProposalCreated: "optimistic_proposal_created",
     ObjectionCast: "optimistic_objection_cast",
     ProposalObjected: "optimistic_proposal_objected",
     ProposalPassed: "optimistic_proposal_passed",
     ProposalExecuted: "optimistic_proposal_executed",
     ProposalCancelled: "optimistic_proposal_cancelled",
+    ProposalExpired: "optimistic_proposal_expired",
+    BondReleased: "optimistic_bond_released",
+    BondSlashed: "optimistic_bond_slashed",
+    ConfigUpdated: undefined,
+    BondConfigUpdated: undefined,
+    AdminUpdated: undefined,
   };
-  broadcast({
-    type: wsTypes[eventType],
-    data: { proposal_id: proposalId, ledger: event.ledger },
-  });
+  if (wsTypes[eventType]) {
+    broadcast({
+      type: wsTypes[eventType],
+      data: { proposal_id: proposalId, ledger: event.ledger },
+    });
+  }
 }
 
 function indexerEventId(
@@ -2070,7 +2213,7 @@ async function handleBondLocked(
   await pool.query(
     `INSERT INTO proposal_bonds (description_hash, proposer_address, amount, state, locked_ledger)
      VALUES ($1, $2, $3, 'locked', $4)
-     ON CONFLICT (description_hash) DO NOTHING`,
+     ON CONFLICT (proposer_address, description_hash) DO NOTHING`,
     [descriptionHash, proposer, amount, event.ledger],
   );
   invalidatePattern("proposal-bonds:");
@@ -2090,8 +2233,8 @@ async function handleBondRefunded(
   const amount = String(data[1] as bigint);
 
   await pool.query(
-    `UPDATE proposal_bonds SET state = 'refunded', refunded_ledger = $1 WHERE description_hash = $2`,
-    [event.ledger, descriptionHash],
+    `UPDATE proposal_bonds SET state = 'refunded', refunded_ledger = $1 WHERE description_hash = $2 AND proposer_address = $3`,
+    [event.ledger, descriptionHash, proposer],
   );
   invalidatePattern("proposal-bonds:");
   broadcast({
@@ -2111,8 +2254,8 @@ async function handleBondSlashed(
   const recipient = data[2] as string;
 
   await pool.query(
-    `UPDATE proposal_bonds SET state = 'slashed', slashed_ledger = $1, slash_recipient = $2 WHERE description_hash = $3`,
-    [event.ledger, recipient, descriptionHash],
+    `UPDATE proposal_bonds SET state = 'slashed', slashed_ledger = $1, slash_recipient = $2 WHERE description_hash = $3 AND proposer_address = $4`,
+    [event.ledger, recipient, descriptionHash, proposer],
   );
   invalidatePattern("proposal-bonds:");
   broadcast({
@@ -2644,6 +2787,48 @@ async function handleGovernorUpgraded(
   );
 }
 
+async function handlePauserChanged(
+  event: SorobanRpc.Api.EventResponse,
+  topics: unknown[],
+): Promise<void> {
+  const data = scValToNative(event.value) as Record<string, unknown>;
+  const oldPauser = data.old_pauser ? String(data.old_pauser) : null;
+  const newPauser = data.new_pauser ? String(data.new_pauser) : null;
+
+  await pool.query(
+    `INSERT INTO pauser_changes (old_pauser, new_pauser, ledger)
+     VALUES ($1, $2, $3)`,
+    [oldPauser, newPauser, event.ledger],
+  );
+}
+
+async function handleConvictionAdminChanged(
+  event: SorobanRpc.Api.EventResponse,
+  oldAdmin: string | null,
+  newAdmin: string | null,
+): Promise<void> {
+  const contractId = (event as any).contractId as string;
+
+  await pool.query(
+    `INSERT INTO conviction_config_history (contract_address, event_type, old_admin, new_admin, ledger)
+     VALUES ($1, $2, $3, $4, $5)`,
+    [contractId, "AdminChanged", oldAdmin, newAdmin, event.ledger],
+  );
+}
+
+async function handleConvictionConfigUpdated(
+  event: SorobanRpc.Api.EventResponse,
+  configData: string | null,
+): Promise<void> {
+  const contractId = (event as any).contractId as string;
+
+  await pool.query(
+    `INSERT INTO conviction_config_history (contract_address, event_type, config_data, ledger)
+     VALUES ($1, $2, $3, $4)`,
+    [contractId, "ConfigUpdated", configData, event.ledger],
+  );
+}
+
 const SNAPSHOT_INTERVAL_LEDGERS = 100;
 
 export async function maybeTakeGovernanceSnapshot(
@@ -2787,6 +2972,69 @@ async function handlePoolFeeUpdated(
       outcome_b: outcomeB,
       old_fee_bps: oldFeeBps,
       new_fee_bps: newFeeBps,
+      ledger: event.ledger,
+    },
+  });
+}
+
+// PoolCreated and PoolInitialized carry the pair in normalized order
+// (outcome_a < outcome_b). The contract accepts create_pool and
+// initialize_pool in either order, so each handler upserts only its own
+// columns of the pool's row.
+async function handlePoolCreated(
+  event: SorobanRpc.Api.EventResponse,
+  _topics: unknown[],
+): Promise<void> {
+  const data = scValToNative(event.value) as Record<string, unknown>;
+  const outcomeA = Number(data.outcome_a);
+  const outcomeB = Number(data.outcome_b);
+  const tokenA = String(data.token_a);
+  const tokenB = String(data.token_b);
+  await pool.query(
+    `INSERT INTO liquidity_pools (outcome_a, outcome_b, token_a, token_b, created_ledger)
+     VALUES ($1, $2, $3, $4, $5)
+     ON CONFLICT (outcome_a, outcome_b) DO UPDATE SET
+       token_a = EXCLUDED.token_a,
+       token_b = EXCLUDED.token_b,
+       created_ledger = EXCLUDED.created_ledger,
+       updated_at = NOW()`,
+    [outcomeA, outcomeB, tokenA, tokenB, event.ledger],
+  );
+  broadcast({
+    type: "pool_created",
+    data: {
+      outcome_a: outcomeA,
+      outcome_b: outcomeB,
+      token_a: tokenA,
+      token_b: tokenB,
+      ledger: event.ledger,
+    },
+  });
+}
+
+async function handlePoolInitialized(
+  event: SorobanRpc.Api.EventResponse,
+  _topics: unknown[],
+): Promise<void> {
+  const data = scValToNative(event.value) as Record<string, unknown>;
+  const outcomeA = Number(data.outcome_a);
+  const outcomeB = Number(data.outcome_b);
+  const feeBps = Number(data.fee_bps);
+  await pool.query(
+    `INSERT INTO liquidity_pools (outcome_a, outcome_b, initial_fee_bps, initialized_ledger)
+     VALUES ($1, $2, $3, $4)
+     ON CONFLICT (outcome_a, outcome_b) DO UPDATE SET
+       initial_fee_bps = EXCLUDED.initial_fee_bps,
+       initialized_ledger = EXCLUDED.initialized_ledger,
+       updated_at = NOW()`,
+    [outcomeA, outcomeB, feeBps, event.ledger],
+  );
+  broadcast({
+    type: "pool_initialized",
+    data: {
+      outcome_a: outcomeA,
+      outcome_b: outcomeB,
+      fee_bps: feeBps,
       ledger: event.ledger,
     },
   });
@@ -3387,5 +3635,102 @@ async function handleTimelockBatchFullyComplete(
   broadcast({
     type: "timelock_batch_fully_complete",
     data: { batch_op_id: batchOpId, ledger: event.ledger },
+  });
+}
+
+async function handleGovernorDeployed(
+  event: SorobanRpc.Api.EventResponse,
+  topics: unknown[],
+): Promise<void> {
+  const deployer = (topics[1] as string) ?? "";
+  const raw = scValToNative(event.value) as Record<string, unknown>;
+  const governorId = String(raw.id as bigint | number | string);
+  const governor = String(raw.governor ?? "");
+  const timelock = String(raw.timelock ?? "");
+  const tokenVotes = String(raw.token_votes ?? "");
+  const governorWasm = String(raw.governor_wasm ?? "");
+  const timelockWasm = String(raw.timelock_wasm ?? "");
+  const tokenVotesWasm = String(raw.token_votes_wasm ?? "");
+  const treasury = raw.treasury == null ? null : String(raw.treasury);
+  const deployedAt = Number(raw.timestamp);
+  const eventId = (event as SorobanRpc.Api.EventResponse & { id?: string }).id ?? "";
+  const txHash = event.txHash ?? "";
+
+  await pool.query(
+    `INSERT INTO factory_governors
+       (governor_id, governor, timelock, token_votes, governor_wasm, timelock_wasm, token_votes_wasm, treasury, deployer, deployed_at, ledger, event_id, transaction_hash)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)`,
+    [governorId, governor, timelock, tokenVotes, governorWasm, timelockWasm, tokenVotesWasm, treasury, deployer, deployedAt, event.ledger, eventId, txHash],
+  );
+  invalidatePattern("factory:governors:");
+  broadcast({
+    type: "governor_deployed",
+    data: {
+      governor_id: governorId,
+      governor,
+      timelock,
+      token_votes: tokenVotes,
+      governor_wasm: governorWasm,
+      timelock_wasm: timelockWasm,
+      token_votes_wasm: tokenVotesWasm,
+      treasury,
+      deployer,
+      deployed_at: deployedAt,
+      ledger: event.ledger,
+    },
+  });
+}
+
+async function handleWasmHashesUpdated(
+  event: SorobanRpc.Api.EventResponse,
+): Promise<void> {
+  const raw = scValToNative(event.value) as Record<string, unknown>;
+  await pool.query(
+    `INSERT INTO factory_wasm_hashes
+       (id, governor_wasm, timelock_wasm, token_votes_wasm, updated_ledger)
+     VALUES (1, $1, $2, $3, $4)
+     ON CONFLICT (id) DO UPDATE SET
+       governor_wasm = EXCLUDED.governor_wasm,
+       timelock_wasm = EXCLUDED.timelock_wasm,
+       token_votes_wasm = EXCLUDED.token_votes_wasm,
+       updated_ledger = EXCLUDED.updated_ledger,
+       updated_at = NOW()`,
+    [
+      String(raw.governor_wasm ?? ""),
+      String(raw.timelock_wasm ?? ""),
+      String(raw.token_votes_wasm ?? ""),
+      event.ledger,
+    ],
+  );
+  invalidatePattern("factory:wasm_hashes:");
+  broadcast({
+    type: "wasm_hashes_updated",
+    data: {
+      governor_wasm: String(raw.governor_wasm ?? ""),
+      timelock_wasm: String(raw.timelock_wasm ?? ""),
+      token_votes_wasm: String(raw.token_votes_wasm ?? ""),
+      ledger: event.ledger,
+    },
+  });
+}
+
+async function handleNativeTokenUpdated(
+  event: SorobanRpc.Api.EventResponse,
+): Promise<void> {
+  const raw = scValToNative(event.value) as Record<string, unknown>;
+  const token = String(raw.token ?? "");
+  await pool.query(
+    `INSERT INTO factory_wasm_hashes (id, native_token, updated_ledger)
+     VALUES (1, $1, $2)
+     ON CONFLICT (id) DO UPDATE SET
+       native_token = EXCLUDED.native_token,
+       updated_ledger = EXCLUDED.updated_ledger,
+       updated_at = NOW()`,
+    [token, event.ledger],
+  );
+  invalidatePattern("factory:wasm_hashes:");
+  broadcast({
+    type: "native_token_updated",
+    data: { token, ledger: event.ledger },
   });
 }

@@ -2,7 +2,7 @@ use super::{DataKey, LiquidityContract, LiquidityContractClient, LiquidityError}
 use soroban_sdk::xdr::ToXdr;
 use soroban_sdk::{
     contract, contractimpl, contracttype,
-    testutils::{Address as _, Ledger as _},
+    testutils::{storage::Instance as _, Address as _, Ledger as _},
     Address, Bytes, Env, IntoVal, String, Symbol, Val, Vec,
 };
 use sorogov_governor::{GovernorContract, GovernorContractClient, VoteSupport, VoteType};
@@ -194,6 +194,33 @@ fn test_create_pool_rejects_non_governor() {
     let client = LiquidityContractClient::new(&env, &contract_id);
 
     client.create_pool(&provider, &0, &1, &token_a, &token_b);
+}
+
+#[test]
+#[should_panic(expected = "#7")]
+fn test_create_pool_rejects_same_outcome() {
+    let (env, contract_id, governor, _, _, token_a, token_b) = setup_liquidity();
+    let client = LiquidityContractClient::new(&env, &contract_id);
+
+    client.create_pool(&governor, &1, &1, &token_a, &token_b);
+}
+
+#[test]
+#[should_panic(expected = "#15")]
+fn test_create_pool_rejects_same_token() {
+    let (env, contract_id, governor, _, _, token_a, _token_b) = setup_liquidity();
+    let client = LiquidityContractClient::new(&env, &contract_id);
+
+    client.create_pool(&governor, &0, &1, &token_a, &token_a);
+}
+
+#[test]
+#[should_panic(expected = "#14")]
+fn test_initialize_pool_requires_pool_tokens() {
+    let (env, contract_id, governor, _, _, _token_a, _token_b) = setup_liquidity();
+    let client = LiquidityContractClient::new(&env, &contract_id);
+
+    client.initialize_pool(&governor, &0, &1, &30);
 }
 
 #[test]
@@ -826,7 +853,7 @@ fn test_remove_liquidity_missing_pool_tokens_returns_typed_error() {
 
     assert!(matches!(
         client.try_remove_liquidity(&provider, &0, &1, &10_000),
-        Err(Ok(LiquidityError::PoolTokensNotFound))
+        Err(Ok(e)) if e == LiquidityError::PoolTokensNotFound.into()
     ));
 }
 
@@ -846,7 +873,7 @@ fn test_swap_missing_pool_tokens_returns_typed_error() {
 
     assert!(matches!(
         client.try_swap(&trader, &0, &1, &100, &0),
-        Err(Ok(LiquidityError::PoolTokensNotFound))
+        Err(Ok(e)) if e == LiquidityError::PoolTokensNotFound.into()
     ));
 }
 
@@ -1173,4 +1200,108 @@ fn test_instance_ttl_extended_contract_still_answers() {
 
     let ttl = env.as_contract(&contract_id, || env.storage().instance().get_ttl());
     assert!(ttl >= crate::INSTANCE_TTL_THRESHOLD);
+}
+
+// --- PoolCreated / PoolInitialized events (#1772) ---
+
+fn last_liquidity_event(env: &Env, contract_id: &Address, topic: &str) -> (Vec<Val>, Val) {
+    use soroban_sdk::testutils::Events as _;
+    use soroban_sdk::TryIntoVal;
+    let topic_symbol = Symbol::new(env, topic);
+    let mut found = None;
+    for (addr, topics, data) in env.events().all().iter() {
+        if addr != *contract_id {
+            continue;
+        }
+        let first: Option<Symbol> = topics.get(0).and_then(|t| t.try_into_val(env).ok());
+        if first == Some(topic_symbol.clone()) {
+            found = Some((topics, data));
+        }
+    }
+    found.unwrap_or_else(|| panic!("expected a {} event", topic))
+}
+
+#[test]
+fn test_create_pool_emits_pool_created() {
+    use super::events::{PoolCreatedEvent, POOL_CREATED_TOPIC};
+    use soroban_sdk::TryIntoVal;
+    let (env, contract_id, governor, _, _, token_a, token_b) = setup_liquidity();
+    let client = LiquidityContractClient::new(&env, &contract_id);
+
+    client.create_pool(&governor, &1, &2, &token_a, &token_b);
+
+    let (topics, data) = last_liquidity_event(&env, &contract_id, POOL_CREATED_TOPIC);
+    assert_eq!(topics.len(), 1);
+    let event: PoolCreatedEvent = data.try_into_val(&env).unwrap();
+    assert_eq!(event.outcome_a, 1);
+    assert_eq!(event.outcome_b, 2);
+    assert_eq!(event.token_a, token_a);
+    assert_eq!(event.token_b, token_b);
+}
+
+#[test]
+fn test_create_pool_event_normalizes_outcome_order() {
+    use super::events::{PoolCreatedEvent, POOL_CREATED_TOPIC};
+    use soroban_sdk::TryIntoVal;
+    let (env, contract_id, governor, _, _, token_a, token_b) = setup_liquidity();
+    let client = LiquidityContractClient::new(&env, &contract_id);
+
+    // token_a backs outcome 5, token_b backs outcome 3. The event reports the
+    // pair the way it is stored: lower outcome first, each with its own token.
+    client.create_pool(&governor, &5, &3, &token_a, &token_b);
+
+    let (_, data) = last_liquidity_event(&env, &contract_id, POOL_CREATED_TOPIC);
+    let event: PoolCreatedEvent = data.try_into_val(&env).unwrap();
+    assert_eq!(event.outcome_a, 3);
+    assert_eq!(event.outcome_b, 5);
+    assert_eq!(event.token_a, token_b);
+    assert_eq!(event.token_b, token_a);
+}
+
+#[test]
+fn test_initialize_pool_emits_pool_initialized() {
+    use super::events::{PoolInitializedEvent, POOL_INITIALIZED_TOPIC};
+    use soroban_sdk::TryIntoVal;
+    let (env, contract_id, governor, _, _, token_a, token_b) = setup_liquidity();
+    let client = LiquidityContractClient::new(&env, &contract_id);
+    client.create_pool(&governor, &2, &1, &token_a, &token_b);
+
+    client.initialize_pool(&governor, &2, &1, &45);
+
+    let (topics, data) = last_liquidity_event(&env, &contract_id, POOL_INITIALIZED_TOPIC);
+    assert_eq!(topics.len(), 1);
+    let event: PoolInitializedEvent = data.try_into_val(&env).unwrap();
+    assert_eq!(event.outcome_a, 1);
+    assert_eq!(event.outcome_b, 2);
+    assert_eq!(event.fee_bps, 45);
+}
+
+#[test]
+fn test_rejected_pool_setup_emits_no_event() {
+    use super::events::{POOL_CREATED_TOPIC, POOL_INITIALIZED_TOPIC};
+    use soroban_sdk::testutils::Events as _;
+    use soroban_sdk::TryIntoVal;
+    let (env, contract_id, governor, _, _, token_a, token_b) = setup_liquidity();
+    let client = LiquidityContractClient::new(&env, &contract_id);
+    setup_pool(&client, &governor, 1, 2, &token_a, &token_b);
+
+    // Duplicates and an over-limit fee all fail before anything is emitted.
+    assert!(client
+        .try_create_pool(&governor, &1, &2, &token_a, &token_b)
+        .is_err());
+    assert!(client.try_initialize_pool(&governor, &1, &2, &30).is_err());
+    assert!(client
+        .try_initialize_pool(&governor, &3, &4, &1_001)
+        .is_err());
+
+    let created = Symbol::new(&env, POOL_CREATED_TOPIC);
+    let initialized = Symbol::new(&env, POOL_INITIALIZED_TOPIC);
+    for (addr, topics, _) in env.events().all().iter() {
+        if addr != contract_id {
+            continue;
+        }
+        let first: Option<Symbol> = topics.get(0).and_then(|t| t.try_into_val(&env).ok());
+        assert_ne!(first, Some(created.clone()));
+        assert_ne!(first, Some(initialized.clone()));
+    }
 }

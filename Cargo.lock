@@ -1585,6 +1585,7 @@ dependencies = [
  "sorogov-governor",
  "sorogov-timelock",
  "sorogov-token-votes",
+ "sorogov-treasury",
 ]
 
 [[package]]
@@ -1658,6 +1659,7 @@ name = "sorogov-treasury-strategies"
 version = "0.1.0"
 dependencies = [
  "soroban-sdk",
+ "sorogov-treasury",
 ]
 
 [[package]]

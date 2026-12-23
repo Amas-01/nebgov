@@ -401,6 +401,26 @@ export function createApp(server: SorobanRpc.Server): express.Application {
     },
   );
 
+  // GET /factory/wasm-hashes — latest WASM hashes and native token configured
+  // on the governor factory (updated by WasmHashesUpdated/NativeTokenUpdated).
+  app.get(
+    "/factory/wasm-hashes",
+    async (_req: Request, res: Response): Promise<void> => {
+      try {
+        const data = await cached("factory:wasm_hashes:latest", TTL.factory, async () => {
+          const result = await pool.query(
+            `SELECT governor_wasm, timelock_wasm, token_votes_wasm, native_token, updated_ledger, updated_at
+             FROM factory_wasm_hashes WHERE id = 1`,
+          );
+          return { data: result.rows[0] ?? null };
+        });
+        res.json(data);
+      } catch {
+        res.status(500).json({ error: "Internal server error" });
+      }
+    },
+  );
+
   // GET /factory/governors?deployer=G...&limit=20&offset=0
   app.get(
     "/factory/governors",
@@ -648,10 +668,15 @@ export function createApp(server: SorobanRpc.Server): express.Application {
     "/proposals/by-description-hash/:hash",
     async (req: Request, res: Response): Promise<void> => {
       const { hash } = req.params;
+      const proposer = req.query.proposer;
+      if (typeof proposer !== "string" || !proposer) {
+        res.status(400).json({ error: "proposer is required" });
+        return;
+      }
       try {
         const result = await pool.query(
-          `SELECT * FROM proposals WHERE description_hash = $1`,
-          [hash],
+          `SELECT * FROM proposals WHERE description_hash = $1 AND proposer = $2`,
+          [hash, proposer],
         );
         if (!result.rows[0]) {
           res.status(404).json({ error: "Proposal not found" });
@@ -1549,6 +1574,128 @@ export function createApp(server: SorobanRpc.Server): express.Application {
     },
   );
 
+  // GET /wrapper/locks/:address — withdrawal locks for an address
+  app.get(
+    "/wrapper/locks/:address",
+    async (req: Request, res: Response): Promise<void> => {
+      const { address } = req.params;
+      const key = `wrapper:locks:${address}`;
+      try {
+        const data = await cached(key, TTL.profile, async () => {
+          const result = await pool.query(
+            `SELECT * FROM wrapper_withdrawal_locks WHERE account = $1 ORDER BY id DESC`,
+            [address],
+          );
+          return { locks: result.rows };
+        });
+        res.json(data);
+      } catch {
+        res.status(500).json({ error: "Internal server error" });
+      }
+    },
+  );
+
+  // GET /proposal-bonds/config-history?limit&offset — config history for proposal bonds
+  app.get(
+    "/proposal-bonds/config-history",
+    async (req: Request, res: Response): Promise<void> => {
+      const limit = Math.min(Number(req.query.limit ?? 20), 100);
+      const offset = Number(req.query.offset ?? 0);
+      try {
+        const result = await pool.query(
+          `SELECT * FROM proposal_bond_config_history ORDER BY updated_ledger DESC LIMIT $1 OFFSET $2`,
+          [limit, offset],
+        );
+        res.json({
+          data: result.rows,
+          pagination: { limit, offset, hasMore: result.rows.length === limit },
+        });
+      } catch {
+        res.status(500).json({ error: "Internal server error" });
+      }
+    },
+  );
+
+  // GET /treasury/transactions?limit&offset — treasury multisig transactions
+  app.get(
+    "/treasury/transactions",
+    async (req: Request, res: Response): Promise<void> => {
+      const limit = Math.min(Number(req.query.limit ?? 20), 100);
+      const offset = Number(req.query.offset ?? 0);
+      const status = typeof req.query.status === "string" ? req.query.status : undefined;
+      try {
+        const params: unknown[] = [];
+        let where = "";
+        if (status) {
+          params.push(status);
+          where = `WHERE status = $${params.length}`;
+        }
+        params.push(limit, offset);
+        const result = await pool.query(
+          `SELECT * FROM treasury_transactions ${where} ORDER BY created_ledger DESC LIMIT $${params.length - 1} OFFSET $${params.length}`,
+          params,
+        );
+        res.json({
+          data: result.rows,
+          pagination: { limit, offset, hasMore: result.rows.length === limit },
+        });
+      } catch {
+        res.status(500).json({ error: "Internal server error" });
+      }
+    },
+  );
+
+  // GET /treasury/signers/:address/slashes — slashes for a specific signer
+  app.get(
+    "/treasury/signers/:address/slashes",
+    async (req: Request, res: Response): Promise<void> => {
+      const { address } = req.params;
+      const limit = Math.min(Number(req.query.limit ?? 20), 100);
+      const offset = Number(req.query.offset ?? 0);
+      try {
+        const result = await pool.query(
+          `SELECT * FROM treasury_signer_slashes WHERE signer_address = $1 ORDER BY slashed_ledger DESC LIMIT $2 OFFSET $3`,
+          [address, limit, offset],
+        );
+        res.json({
+          data: result.rows,
+          pagination: { limit, offset, hasMore: result.rows.length === limit },
+        });
+      } catch {
+        res.status(500).json({ error: "Internal server error" });
+      }
+    },
+  );
+
+  // GET /token-votes/admin-events — token votes admin events log
+  app.get(
+    "/token-votes/admin-events",
+    async (req: Request, res: Response): Promise<void> => {
+      const limit = Math.min(Number(req.query.limit ?? 20), 100);
+      const offset = Number(req.query.offset ?? 0);
+      const eventType = typeof req.query.event_type === "string" ? req.query.event_type : undefined;
+      try {
+        const params: unknown[] = [];
+        let where = "";
+        if (eventType) {
+          params.push(eventType);
+          where = `WHERE event_type = $${params.length}`;
+        }
+        params.push(limit, offset);
+        const result = await pool.query(
+          `SELECT * FROM token_votes_admin_events ${where} ORDER BY event_ledger DESC LIMIT $${params.length - 1} OFFSET $${params.length}`,
+          params,
+        );
+        res.json({
+          data: result.rows,
+          pagination: { limit, offset, hasMore: result.rows.length === limit },
+        });
+      } catch {
+        res.status(500).json({ error: "Internal server error" });
+      }
+    },
+  );
+
   // GET /treasury/transfers?limit&offset — paginated treasury batch transfer history
   app.get(
     "/treasury/transfers",
@@ -1905,6 +2052,54 @@ export function createApp(server: SorobanRpc.Server): express.Application {
     },
   );
 
+  // GET /pauser-changes?limit&offset — paginated list of governor PauserChanged events
+  app.get(
+    "/pauser-changes",
+    async (req: Request, res: Response): Promise<void> => {
+      const limit = Math.min(Number(req.query.limit ?? 20), 100);
+      const offset = Number(req.query.offset ?? 0);
+      try {
+        const result = await pool.query(
+          `SELECT * FROM pauser_changes ORDER BY ledger DESC, id DESC LIMIT $1 OFFSET $2`,
+          [limit, offset],
+        );
+        res.json({
+          data: result.rows,
+          pagination: { limit, offset, hasMore: result.rows.length === limit },
+        });
+      } catch {
+        res.status(500).json({ error: "Internal server error" });
+      }
+    },
+  );
+
+  // GET /conviction-config-history?limit&offset&contract — paginated list of conviction voting config changes
+  app.get(
+    "/conviction-config-history",
+    async (req: Request, res: Response): Promise<void> => {
+      const limit = Math.min(Number(req.query.limit ?? 20), 100);
+      const offset = Number(req.query.offset ?? 0);
+      const contract = req.query.contract as string | undefined;
+      try {
+        let query = "SELECT * FROM conviction_config_history WHERE 1=1";
+        const params: any[] = [];
+        if (contract) {
+          params.push(contract);
+          query += ` AND contract_address = $${params.length}`;
+        }
+        query += ` ORDER BY ledger DESC, id DESC LIMIT $${params.length + 1} OFFSET $${params.length + 2}`;
+        params.push(limit, offset);
+        const result = await pool.query(query, params);
+        res.json({
+          data: result.rows,
+          pagination: { limit, offset, hasMore: result.rows.length === limit },
+        });
+      } catch {
+        res.status(500).json({ error: "Internal server error" });
+      }
+    },
+  );
+
   // GET /leaderboard/voters?limit=20&offset=0 — voters ranked by participation count
   app.get(
     "/leaderboard/voters",
@@ -2127,10 +2322,15 @@ export function createApp(server: SorobanRpc.Server): express.Application {
     "/proposal-bonds/:descriptionHash",
     async (req: Request, res: Response): Promise<void> => {
       const { descriptionHash } = req.params;
+      const proposer = req.query.proposer;
+      if (typeof proposer !== "string" || !proposer) {
+        res.status(400).json({ error: "proposer is required" });
+        return;
+      }
       try {
         const result = await pool.query(
-          `SELECT * FROM proposal_bonds WHERE description_hash = $1`,
-          [descriptionHash],
+          `SELECT * FROM proposal_bonds WHERE description_hash = $1 AND proposer_address = $2`,
+          [descriptionHash, proposer],
         );
         if (!result.rows[0]) {
           res.status(404).json({ error: "Bond not found" });
@@ -2173,6 +2373,26 @@ export function createApp(server: SorobanRpc.Server): express.Application {
     try {
       const result = await pool.query(
         `SELECT * FROM swap_events ORDER BY ledger DESC, id DESC LIMIT $1 OFFSET $2`,
+        [limit.limit, limit.offset],
+      );
+      res.json({ data: result.rows, pagination: { ...limit, hasMore: result.rows.length === limit.limit } });
+    } catch {
+      res.status(500).json({ error: "Internal server error" });
+    }
+  });
+
+  // Pools indexed from PoolCreated / PoolInitialized, one row per normalized
+  // outcome pair. A pool can take liquidity once both token_a and
+  // initial_fee_bps are set; later fee changes are in /liquidity/fee-updates.
+  app.get("/liquidity/pools", async (req: Request, res: Response): Promise<void> => {
+    const limit = parsePagination(req.query.limit, req.query.offset, 50, 200);
+    if (!limit) {
+      res.status(400).json({ error: "Invalid pagination parameters" });
+      return;
+    }
+    try {
+      const result = await pool.query(
+        `SELECT * FROM liquidity_pools ORDER BY outcome_a ASC, outcome_b ASC LIMIT $1 OFFSET $2`,
         [limit.limit, limit.offset],
       );
       res.json({ data: result.rows, pagination: { ...limit, hasMore: result.rows.length === limit.limit } });
@@ -2827,6 +3047,101 @@ export function createApp(server: SorobanRpc.Server): express.Application {
       }
     },
   );
+
+  // --- Guardian Council endpoints ---
+
+  app.get("/guardian-council/members", async (_req: Request, res: Response): Promise<void> => {
+    const key = "guardian-council:members";
+    try {
+      const data = await cached(key, TTL.stats, async () => {
+        const result = await pool.query(
+          `SELECT member, added_at_ledger, removed_at_ledger
+           FROM guardian_council_members
+           ORDER BY added_at_ledger DESC`,
+        );
+        return { data: result.rows };
+      });
+      res.json(data);
+    } catch {
+      res.status(500).json({ error: "Internal server error" });
+    }
+  });
+
+  app.get("/guardian-council/actions", async (req: Request, res: Response): Promise<void> => {
+    const pagination = parsePagination(
+      req.query.limit,
+      req.query.offset,
+      20,
+      100,
+    );
+    if (!pagination) {
+      res.status(400).json({ error: "Invalid pagination parameters" });
+      return;
+    }
+    const { limit, offset } = pagination;
+    const status = req.query.status
+      ? String(req.query.status)
+      : undefined;
+    const validStates = ["pending", "executed", "expired"];
+    if (status && !validStates.includes(status)) {
+      res.status(400).json({
+        error: `status must be one of: ${validStates.join(", ")}`,
+      });
+      return;
+    }
+    const key = `guardian-council:actions:${status ?? "all"}:${limit}:${offset}`;
+    try {
+      const data = await cached(key, TTL.stats, async () => {
+        let query = "SELECT * FROM guardian_council_actions";
+        const params: unknown[] = [];
+        if (status === "pending") {
+          query += " WHERE executed = FALSE AND expired = FALSE";
+        } else if (status === "executed") {
+          query += " WHERE executed = TRUE";
+        } else if (status === "expired") {
+          query += " WHERE expired = TRUE";
+        }
+        query += " ORDER BY created_at_ledger DESC LIMIT $" + (params.length + 1) + " OFFSET $" + (params.length + 2);
+        params.push(limit, offset);
+        const result = await pool.query(query, params);
+        return { data: result.rows };
+      });
+      res.json(data);
+    } catch {
+      res.status(500).json({ error: "Internal server error" });
+    }
+  });
+
+  app.get("/guardian-council/actions/:id", async (req: Request, res: Response): Promise<void> => {
+    const key = `guardian-council:actions:${req.params.id}`;
+    try {
+      const data = await cached(key, TTL.stats, async () => {
+        const result = await pool.query(
+          "SELECT * FROM guardian_council_actions WHERE action_id = $1",
+          [req.params.id],
+        );
+        if (!result.rows[0]) {
+          return null;
+        }
+        const action = result.rows[0];
+        const approvalsResult = await pool.query(
+          "SELECT * FROM guardian_council_approvals WHERE action_id = $1 ORDER BY approved_at_ledger ASC",
+          [req.params.id],
+        );
+        return {
+          action,
+          approvals: approvalsResult.rows,
+        };
+      });
+      if (!data) {
+        res.status(404).json({ error: "Guardian council action not found" });
+        return;
+      }
+      res.json(data);
+    } catch {
+      res.status(500).json({ error: "Internal server error" });
+    }
+  });
 
   return app;
 }

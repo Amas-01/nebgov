@@ -203,6 +203,34 @@ export class VotingRewardsClient {
     return native == null ? null : this.parseEpoch(native);
   }
 
+  /** Claim dispute window length in ledgers. */
+  async getClaimDelay(): Promise<number> {
+    const raw = await this.simulate("get_claim_delay");
+    if (!raw) {
+      throw new VotingRewardsError(
+        VotingRewardsErrorCode.MissingReturnValue,
+        "No return value from get_claim_delay",
+      );
+    }
+    return Number(scValToNative(raw));
+  }
+
+  /** Ledger when epoch root was published, or null. */
+  async getEpochPublishedLedger(epochId: bigint | number): Promise<number | null> {
+    const raw = await this.simulate(
+      "get_epoch_published_ledger",
+      nativeToScVal(BigInt(epochId), { type: "u64" }),
+    );
+    if (!raw) {
+      throw new VotingRewardsError(
+        VotingRewardsErrorCode.MissingReturnValue,
+        "No return value from get_epoch_published_ledger",
+      );
+    }
+    const native = scValToNative(raw) as number | null | undefined;
+    return native == null ? null : Number(native);
+  }
+
   /** The epoch currently accepting votes. */
   async getCurrentEpochId(): Promise<bigint> {
     const raw = await this.simulate("get_current_epoch_id");
@@ -310,6 +338,50 @@ export class VotingRewardsClient {
     return hash;
   }
 
+  /** Sweep unclaimed rewards from a finalized epoch back into the pool. Admin-only. */
+  async sweepEpoch(admin: Keypair, epochId: bigint | number): Promise<string> {
+    const { hash } = await this.submit(
+      admin,
+      "sweep_epoch",
+      nativeToScVal(admin.publicKey(), { type: "address" }),
+      nativeToScVal(BigInt(epochId), { type: "u64" }),
+    );
+    return hash;
+  }
+
+  /** Update the epoch duration used for future epochs. Admin-only. */
+  async updateEpochDuration(admin: Keypair, newDurationLedgers: number): Promise<string> {
+    const { hash } = await this.submit(
+      admin,
+      "update_epoch_duration",
+      nativeToScVal(admin.publicKey(), { type: "address" }),
+      nativeToScVal(newDurationLedgers, { type: "u32" }),
+    );
+    return hash;
+  }
+
+  /** Set claim dispute window in ledgers. Admin-only. */
+  async setClaimDelay(admin: Keypair, delayLedgers: number): Promise<string> {
+    const { hash } = await this.submit(
+      admin,
+      "set_claim_delay",
+      nativeToScVal(admin.publicKey(), { type: "address" }),
+      nativeToScVal(delayLedgers, { type: "u32" }),
+    );
+    return hash;
+  }
+
+  /** Revoke a published root during the dispute window. Admin-only. */
+  async revokeEpochRoot(admin: Keypair, epochId: bigint | number): Promise<string> {
+    const { hash } = await this.submit(
+      admin,
+      "revoke_epoch_root",
+      nativeToScVal(admin.publicKey(), { type: "address" }),
+      nativeToScVal(BigInt(epochId), { type: "u64" }),
+    );
+    return hash;
+  }
+
   /** Whether `address` has already claimed its reward for `epochId`. */
   async hasClaimed(epochId: bigint | number, address: string): Promise<boolean> {
     const raw = await this.simulate(
@@ -364,6 +436,59 @@ export class VotingRewardsClient {
     return hash;
   }
 
+  /** Submit one transaction that claims multiple epoch rewards. */
+  async claimMany(
+    claimant: Keypair,
+    claims: Array<{ epochId: bigint | number; amount: bigint; proof: string[] }>,
+  ): Promise<string> {
+    const { hash } = await this.submit(
+      claimant,
+      "claim_many",
+      nativeToScVal(claimant.publicKey(), { type: "address" }),
+      this.claimsToScVal(claims),
+    );
+    return hash;
+  }
+
+  /** Wallet-signing variant of {@link claimMany}. */
+  async claimManyWithSign(
+    claimantPublicKey: string,
+    claims: Array<{ epochId: bigint | number; amount: bigint; proof: string[] }>,
+    signUnsignedXdr: (xdr: string) => Promise<string>,
+  ): Promise<string> {
+    const { hash } = await this.submitWithSign(
+      claimantPublicKey,
+      signUnsignedXdr,
+      "claim_many",
+      nativeToScVal(claimantPublicKey, { type: "address" }),
+      this.claimsToScVal(claims),
+    );
+    return hash;
+  }
+
+  private claimsToScVal(
+    claims: Array<{ epochId: bigint | number; amount: bigint; proof: string[] }>,
+  ): xdr.ScVal {
+    return xdr.ScVal.scvVec(
+      claims.map((c) =>
+        xdr.ScVal.scvMap([
+          new xdr.ScMapEntry({
+            key: xdr.ScVal.scvSymbol("amount"),
+            val: nativeToScVal(c.amount, { type: "i128" }),
+          }),
+          new xdr.ScMapEntry({
+            key: xdr.ScVal.scvSymbol("epoch_id"),
+            val: nativeToScVal(BigInt(c.epochId), { type: "u64" }),
+          }),
+          new xdr.ScMapEntry({
+            key: xdr.ScVal.scvSymbol("proof"),
+            val: this.proofToScVal(c.proof),
+          }),
+        ]),
+      ),
+    );
+  }
+
   /** Transfer `amount` of the reward token into the pool. Returns the tx hash. */
   async fundPool(funder: Keypair, amount: bigint): Promise<string> {
     const { hash } = await this.submit(
@@ -389,6 +514,40 @@ export class VotingRewardsClient {
       nativeToScVal(amount, { type: "i128" }),
     );
     return hash;
+  }
+
+  /** Withdraw unallocated pool funds. Admin-only. */
+  async withdrawUnallocated(
+    admin: Keypair,
+    to: string,
+    amount: bigint,
+  ): Promise<string> {
+    const { hash } = await this.submit(
+      admin,
+      "withdraw_unallocated",
+      nativeToScVal(admin.publicKey(), { type: "address" }),
+      nativeToScVal(to, { type: "address" }),
+      nativeToScVal(amount, { type: "i128" }),
+    );
+    return hash;
+  }
+
+  /** Encode calldata for a governance-executed `withdraw_unallocated` call. */
+  encodeWithdrawUnallocatedCalldata(
+    adminAddress: string,
+    to: string,
+    amount: bigint,
+  ): { target: string; fnName: string; calldata: Buffer } {
+    const args = xdr.ScVal.scvVec([
+      nativeToScVal(adminAddress, { type: "address" }),
+      nativeToScVal(to, { type: "address" }),
+      nativeToScVal(amount, { type: "i128" }),
+    ]);
+    return {
+      target: this.config.votingRewardsAddress!,
+      fnName: "withdraw_unallocated",
+      calldata: Buffer.from(args.toXDR()),
+    };
   }
 
   /** Roll the program into its next epoch. Permissionless once the current epoch has ended. */
@@ -448,6 +607,38 @@ export class VotingRewardsClient {
     return {
       target: this.config.votingRewardsAddress!,
       fnName: "publish_epoch_root",
+      calldata: Buffer.from(args.toXDR()),
+    };
+  }
+
+  /** Encode calldata for a governance-executed `sweep_epoch` call. */
+  encodeSweepEpochCalldata(
+    adminAddress: string,
+    epochId: bigint | number,
+  ): { target: string; fnName: string; calldata: Buffer } {
+    const args = xdr.ScVal.scvVec([
+      nativeToScVal(adminAddress, { type: "address" }),
+      nativeToScVal(BigInt(epochId), { type: "u64" }),
+    ]);
+    return {
+      target: this.config.votingRewardsAddress!,
+      fnName: "sweep_epoch",
+      calldata: Buffer.from(args.toXDR()),
+    };
+  }
+
+  /** Encode calldata for a governance-executed `update_epoch_duration` call. */
+  encodeUpdateEpochDurationCalldata(
+    adminAddress: string,
+    newDurationLedgers: number,
+  ): { target: string; fnName: string; calldata: Buffer } {
+    const args = xdr.ScVal.scvVec([
+      nativeToScVal(adminAddress, { type: "address" }),
+      nativeToScVal(newDurationLedgers, { type: "u32" }),
+    ]);
+    return {
+      target: this.config.votingRewardsAddress!,
+      fnName: "update_epoch_duration",
       calldata: Buffer.from(args.toXDR()),
     };
   }

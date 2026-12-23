@@ -2146,23 +2146,8 @@ impl GovernorContract {
 
 
     pub fn can_propose(env: Env, proposer: Address) -> CanProposeResult {
-        // Check if contract is paused
-        let is_paused: bool = env
-            .storage()
-            .instance()
-            .get(&DataKey::IsPaused)
-            .unwrap_or(false);
-        if is_paused {
-            return CanProposeResult {
-                allowed: false,
-                reason: symbol_short!("paused"),
-                cooldown_ends_at: None,
-                proposals_this_period: 0,
-                max_per_period: 0,
-                voting_power: 0,
-                threshold: 0,
-            };
-        }
+        // Note: Pause does not block propose() — governance remains operational while paused
+        // so the DAO can create emergency proposals (e.g., to unpause). See guardian-council.md.
 
         // Get voting power
         let votes_token: Address = env
@@ -2282,13 +2267,27 @@ impl GovernorContract {
     pub fn set_voting_strategy(env: Env, strategy: VotingStrategy) {
         env.current_contract_address().require_auth();
         if let VotingStrategy::MultiToken(ref tokens) = strategy {
+            if tokens.is_empty() {
+                env.panic_with_error(GovernorError::InvalidCalldata);
+            }
             if tokens.len() > 5 {
                 env.panic_with_error(GovernorError::TooManyTokens);
+            }
+            let mut seen = soroban_sdk::Map::<Address, bool>::new(&env);
+            for wt in tokens.iter() {
+                if seen.contains_key(wt.token.clone()) {
+                    env.panic_with_error(GovernorError::InvalidCalldata);
+                }
+                seen.set(wt.token.clone(), true);
+                if wt.weight_bps == 0 || wt.weight_bps > 10_000 {
+                    env.panic_with_error(GovernorError::InvalidCalldata);
+                }
             }
         }
         env.storage()
             .instance()
             .set(&DataKey::VotingStrategy, &strategy);
+        events::emit_voting_strategy_updated(&env, &strategy);
     }
 
     pub fn update_oracle(
@@ -2298,19 +2297,26 @@ impl GovernorContract {
         use_dynamic: bool,
     ) {
         env.current_contract_address().require_auth();
+        if min_quorum_usd < 0 {
+            env.panic_with_error(GovernorError::InvalidCalldata);
+        }
+        if use_dynamic && oracle.is_none() {
+            env.panic_with_error(GovernorError::InvalidCalldata);
+        }
         env.storage()
             .instance()
             .set(&DataKey::UseDynamicQuorum, &use_dynamic);
         env.storage()
             .instance()
             .set(&DataKey::MinQuorumUsd, &min_quorum_usd);
-        match oracle {
+        match &oracle {
             Some(addr) => env
                 .storage()
                 .instance()
-                .set(&DataKey::ReflectorOracle, &addr),
+                .set(&DataKey::ReflectorOracle, addr),
             None => env.storage().instance().remove(&DataKey::ReflectorOracle),
         }
+        events::emit_oracle_updated(&env, oracle, min_quorum_usd, use_dynamic);
     }
 
     fn checked_add(env: &Env, lhs: i128, rhs: i128) -> i128 {

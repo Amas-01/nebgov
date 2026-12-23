@@ -92,7 +92,7 @@ printf '\n'
 # ---- TokenVotes --------------------------------------------------------
 info "TokenVotes (${TOKEN_VOTES_ADDRESS:-<not set>})"
 check "  token_votes.admin" \
-  "$(query "${TOKEN_VOTES_ADDRESS:-}" admin)" \
+  "$(query "${TOKEN_VOTES_ADDRESS:-}" get_admin)" \
   "\"${DEPLOYER_ADDR}\""
 
 # ---- Timelock ----------------------------------------------------------
@@ -118,6 +118,9 @@ check "  governor.quorum_numerator" \
 check "  governor.proposal_threshold" \
   "$(query "${GOVERNOR_ADDRESS:-}" proposal_threshold)" \
   "${PROPOSAL_THRESHOLD:-100000000}"
+check "  governor.proposal_grace_period" \
+  "$(query "${GOVERNOR_ADDRESS:-}" proposal_grace_period)" \
+  "${PROPOSAL_GRACE_PERIOD:-120960}"
 
 # ---- Treasury ----------------------------------------------------------
 info "Treasury (${TREASURY_ADDRESS:-<not set>})"
@@ -145,8 +148,8 @@ fi
 
 # ---- Liquidity ---------------------------------------------------------
 info "Liquidity (${LIQUIDITY_ADDRESS:-<not set>})"
-check "  liquidity.governor" \
-  "$(query "${LIQUIDITY_ADDRESS:-}" governor)" \
+check "  liquidity.admin" \
+  "$(query "${LIQUIDITY_ADDRESS:-}" get_admin)" \
   "\"${DEPLOYER_ADDR}\""
 
 # ---- OptimisticGovernor -------------------------------------------------
@@ -172,11 +175,6 @@ info "VoteEscrow (${VOTE_ESCROW_ADDRESS:-<not set>})"
 check_initialized "  vote_escrow.admin" \
   "$(query "${VOTE_ESCROW_ADDRESS:-}" admin)"
 
-# ---- VotingRewards -------------------------------------------------------
-info "VotingRewards (${VOTING_REWARDS_ADDRESS:-<not set>})"
-check_initialized "  voting_rewards.total_pool" \
-  "$(query "${VOTING_REWARDS_ADDRESS:-}" total_pool)"
-
 # ---- ProposalBonds -------------------------------------------------------
 info "ProposalBonds (${PROPOSAL_BONDS_ADDRESS:-<not set>})"
 PROPOSAL_BONDS_SETTINGS="$(query "${PROPOSAL_BONDS_ADDRESS:-}" get_settings)"
@@ -189,18 +187,18 @@ fi
 
 # ---- CoSponsorship -------------------------------------------------------
 info "CoSponsorship (${CO_SPONSORSHIP_ADDRESS:-<not set>})"
-check_initialized "  co_sponsorship.admin" \
-  "$(query "${CO_SPONSORSHIP_ADDRESS:-}" admin)"
+check_initialized "  co_sponsorship.get_admin" \
+  "$(query "${CO_SPONSORSHIP_ADDRESS:-}" get_admin)"
 
 # ---- TokenVotesWrapper ---------------------------------------------------
 info "TokenVotesWrapper (${WRAPPER_ADDRESS:-<not set>})"
-check_initialized "  token_votes_wrapper.admin" \
-  "$(query "${WRAPPER_ADDRESS:-}" admin)"
+check_initialized "  token_votes_wrapper.get_admin" \
+  "$(query "${WRAPPER_ADDRESS:-}" get_admin)"
 
 # ---- GovernorFactory -----------------------------------------------------
 info "GovernorFactory (${FACTORY_ADDRESS:-<not set>})"
-check_initialized "  governor_factory.admin" \
-  "$(query "${FACTORY_ADDRESS:-}" admin)"
+check_initialized "  governor_factory.get_admin" \
+  "$(query "${FACTORY_ADDRESS:-}" get_admin)"
 
 # ---- VotingRewards -------------------------------------------------------
 info "VotingRewards (${VOTING_REWARDS_ADDRESS:-<not set>})"
@@ -212,6 +210,21 @@ if [[ "$VOTING_REWARDS_ADMIN" != "ERROR" ]]; then
     "\"${GOVERNOR_ADDRESS:-}\""
 fi
 
+# ---- GuardianCouncil -------------------------------------------------------
+info "GuardianCouncil (${GUARDIAN_COUNCIL_ADDRESS:-<not set>})"
+check_initialized "  guardian_council.admin" \
+  "$(query "${GUARDIAN_COUNCIL_ADDRESS:-}" admin)"
+
+# ---- TreasuryStreams -------------------------------------------------------
+info "TreasuryStreams (${TREASURY_STREAMS_ADDRESS:-<not set>})"
+TREASURY_STREAMS_ADMIN="$(query "${TREASURY_STREAMS_ADDRESS:-}" admin)"
+check_initialized "  treasury_streams.admin" "$TREASURY_STREAMS_ADMIN"
+if [[ "$TREASURY_STREAMS_ADMIN" != "ERROR" ]]; then
+  check_contains "  treasury_streams.admin_is_treasury" \
+    "$TREASURY_STREAMS_ADMIN" \
+    "${TREASURY_ADDRESS:-}"
+fi
+
 printf '\n'
 if [[ "$FAILURES" -gt 0 ]]; then
   printf '%b%d check(s) failed.%b\n' "$RED" "$FAILURES" "$NC" >&2
@@ -219,3 +232,72 @@ if [[ "$FAILURES" -gt 0 ]]; then
 else
   printf '%bAll checks passed.%b\n' "$GREEN" "$NC"
 fi
+
+#!/usr/bin/env node
+// Usage: node scripts/compare-spec.mjs <wasm-spec.json> <ts-spec.json>
+import { readFileSync } from 'node:fs';
+
+// Names that are implementation details, not stable ABI
+const IGNORE = (name) => name.startsWith('__') || name === '_constructor';
+
+const stripDocs = (v) =>
+  Array.isArray(v) ? v.map(stripDocs)
+  : v && typeof v === 'object'
+    ? Object.fromEntries(
+        Object.keys(v).filter((k) => k !== 'doc').sort().map((k) => [k, stripDocs(v[k])]))
+    : v;
+
+/** Adapt here if your generators emit a different shape. */
+function extract(entries) {
+  const fns = [];
+  const errors = [];
+  for (const e of entries) {
+    if (e.function_v0) {
+      const f = stripDocs(e.function_v0);
+      if (!IGNORE(f.name)) fns.push(f);
+    } else if (e.error_enum_v0) {
+      const en = stripDocs(e.error_enum_v0);
+      en.cases = [...en.cases].sort((a, b) => a.value - b.value);
+      errors.push(en);
+    }
+  }
+  fns.sort((a, b) => a.name.localeCompare(b.name));
+  errors.sort((a, b) => a.name.localeCompare(b.name));
+  return { functions: fns, errors };
+}
+
+export function normalize(json) {
+  return extract(Array.isArray(json) ? json : json.entries ?? []);
+}
+
+export function diff(a, b) {
+  const problems = [];
+  const names = (xs) => new Map(xs.map((x) => [x.name, JSON.stringify(x)]));
+  for (const kind of ['functions', 'errors']) {
+    const A = names(a[kind]);
+    const B = names(b[kind]);
+    for (const [n, v] of A) {
+      if (!B.has(n)) problems.push(`${kind}: "${n}" only in WASM path`);
+      else if (B.get(n) !== v) problems.push(`${kind}: "${n}" differs between paths`);
+    }
+    for (const n of B.keys()) if (!A.has(n)) problems.push(`${kind}: "${n}" only in TS fallback`);
+  }
+  return problems;
+}
+
+if (import.meta.url === `file://${process.argv[1]}`) {
+  const [wasmPath, tsPath] = process.argv.slice(2);
+  const read = (p) => normalize(JSON.parse(readFileSync(p, 'utf8')));
+  const wasm = read(wasmPath);
+  const ts = read(tsPath);
+  if (wasm.functions.length === 0) {
+    console.error('WASM spec has no exported functions; refusing to pass on empty output');
+    process.exit(2);
+  }
+  const problems = diff(wasm, ts);
+  if (problems.length) {
+    console.error('Spec generators disagree:\n' + problems.map((p) => ' - ' + p).join('\n'));
+    process.exit(1);
+  }
+  console.log(`OK: ${wasm.functions.length} functions, ${wasm.errors.length} error enums match`);
+}

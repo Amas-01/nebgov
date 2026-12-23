@@ -36,6 +36,14 @@ pub struct Epoch {
 }
 
 #[contracttype]
+#[derive(Clone, Debug, PartialEq)]
+pub struct ClaimInput {
+    pub epoch_id: u64,
+    pub amount: i128,
+    pub proof: Vec<BytesN<32>>,
+}
+
+#[contracttype]
 pub enum DataKey {
     /// Authorized to publish an epoch's `merkle_root`. Intended to be set to
     /// the governor's own address, so publishing a root is itself a
@@ -58,6 +66,10 @@ pub enum DataKey {
     Claimed(u64, Address),
     /// `epoch_id -> ()`; presence indicates epoch has been swept.
     Swept(u64),
+    /// Number of ledgers after publication before claims are allowed.
+    ClaimDelayLedgers,
+    /// Ledger sequence when an epoch root was published.
+    EpochPublishedLedger(u64),
 }
 
 /// Soroban's maximum persistent-entry TTL (~180 days at the network's ~5s
@@ -94,6 +106,9 @@ impl VotingRewardsContract {
             .instance()
             .set(&DataKey::EpochDurationLedgers, &epoch_duration_ledgers);
         env.storage().instance().set(&DataKey::RewardsPool, &0i128);
+        env.storage()
+            .instance()
+            .set(&DataKey::ClaimDelayLedgers, &0u32);
 
         Self::open_epoch(&env, 0, epoch_duration_ledgers);
     }
@@ -194,6 +209,16 @@ impl VotingRewardsContract {
         epoch.finalized = true;
         Self::store_epoch(&env, &epoch);
 
+        // Record publication ledger used for claim-delay gating.
+        env.storage()
+            .persistent()
+            .set(&DataKey::EpochPublishedLedger(epoch_id), &env.ledger().sequence());
+        env.storage().persistent().extend_ttl(
+            &DataKey::EpochPublishedLedger(epoch_id),
+            REWARDS_TTL_LEDGERS,
+            REWARDS_TTL_LEDGERS,
+        );
+
         events::emit_epoch_root_published(&env, epoch_id, &merkle_root, total_reward_amount);
     }
 
@@ -208,7 +233,47 @@ impl VotingRewardsContract {
         proof: Vec<BytesN<32>>,
     ) {
         claimant.require_auth();
+        Self::claim_internal(&env, &claimant, epoch_id, amount, &proof);
 
+        let reward_token = Self::reward_token(&env);
+        token::TokenClient::new(&env, &reward_token).transfer(
+            &env.current_contract_address(),
+            &claimant,
+            &amount,
+        );
+    }
+
+    /// Claim multiple epoch rewards in one transaction.
+    /// Each claim is verified and marked before a single total transfer is made.
+    pub fn claim_many(env: Env, claimant: Address, claims: Vec<ClaimInput>) {
+        claimant.require_auth();
+        if claims.is_empty() {
+            env.panic_with_error(VotingRewardsError::InvalidAmount);
+        }
+
+        let mut total: i128 = 0;
+        for c in claims.iter() {
+            total = total
+                .checked_add(c.amount)
+                .unwrap_or_else(|| env.panic_with_error(VotingRewardsError::ArithmeticOverflow));
+            Self::claim_internal(&env, &claimant, c.epoch_id, c.amount, &c.proof);
+        }
+
+        let reward_token = Self::reward_token(&env);
+        token::TokenClient::new(&env, &reward_token).transfer(
+            &env.current_contract_address(),
+            &claimant,
+            &total,
+        );
+    }
+
+    fn claim_internal(
+        env: &Env,
+        claimant: &Address,
+        epoch_id: u64,
+        amount: i128,
+        proof: &Vec<BytesN<32>>,
+    ) {
         if amount <= 0 {
             env.panic_with_error(VotingRewardsError::InvalidAmount);
         }
@@ -218,19 +283,34 @@ impl VotingRewardsContract {
             env.panic_with_error(VotingRewardsError::EpochAlreadySwept);
         }
 
-        let mut epoch = Self::must_get_epoch(&env, epoch_id);
+        let mut epoch = Self::must_get_epoch(env, epoch_id);
         let root = match epoch.merkle_root.clone() {
             Some(root) if epoch.finalized => root,
             _ => env.panic_with_error(VotingRewardsError::EpochNotFinalized),
         };
+
+        // Claims open only after the configured dispute window.
+        let delay: u32 = env
+            .storage()
+            .instance()
+            .get(&DataKey::ClaimDelayLedgers)
+            .unwrap_or(0);
+        let published_ledger: u32 = env
+            .storage()
+            .persistent()
+            .get(&DataKey::EpochPublishedLedger(epoch_id))
+            .unwrap_or(epoch.end_ledger);
+        if env.ledger().sequence() < published_ledger.saturating_add(delay) {
+            env.panic_with_error(VotingRewardsError::ClaimNotOpen);
+        }
 
         let claimed_key = DataKey::Claimed(epoch_id, claimant.clone());
         if env.storage().persistent().has(&claimed_key) {
             env.panic_with_error(VotingRewardsError::AlreadyClaimed);
         }
 
-        let leaf = merkle::compute_leaf(&env, &claimant, epoch_id, amount);
-        if !merkle::verify_proof(&env, &root, &leaf, &proof) {
+        let leaf = merkle::compute_leaf(env, claimant, epoch_id, amount);
+        if !merkle::verify_proof(env, &root, &leaf, proof) {
             env.panic_with_error(VotingRewardsError::InvalidProof);
         }
 
@@ -246,7 +326,7 @@ impl VotingRewardsContract {
             env.panic_with_error(VotingRewardsError::EpochOverclaimed);
         }
 
-        // Mark claimed and debit the allocation before the transfer, so a
+        // Mark claimed and debit the allocation before transfer, so a
         // re-entrant token contract can't be used to claim twice.
         env.storage().persistent().set(&claimed_key, &());
         env.storage().persistent().extend_ttl(
@@ -256,9 +336,9 @@ impl VotingRewardsContract {
         );
 
         epoch.claimed_amount = new_claimed;
-        Self::store_epoch(&env, &epoch);
+        Self::store_epoch(env, &epoch);
 
-        let allocated = Self::allocated(&env);
+        let allocated = Self::allocated(env);
         let new_allocated = allocated
             .checked_sub(amount)
             .unwrap_or_else(|| env.panic_with_error(VotingRewardsError::ArithmeticOverflow));
@@ -266,14 +346,7 @@ impl VotingRewardsContract {
             .instance()
             .set(&DataKey::RewardsPool, &new_allocated);
 
-        let reward_token = Self::reward_token(&env);
-        token::TokenClient::new(&env, &reward_token).transfer(
-            &env.current_contract_address(),
-            &claimant,
-            &amount,
-        );
-
-        events::emit_reward_claimed(&env, epoch_id, &claimant, amount);
+        events::emit_reward_claimed(env, epoch_id, claimant, amount);
     }
 
     /// Pull `amount` of the reward token from `funder` into this contract.
@@ -296,6 +369,33 @@ impl VotingRewardsContract {
         );
 
         events::emit_pool_funded(&env, &funder, amount);
+    }
+
+    /// Withdraw funds that are not allocated to any epoch.
+    pub fn withdraw_unallocated(env: Env, admin: Address, to: Address, amount: i128) {
+        admin.require_auth();
+        let stored_admin: Address = env
+            .storage()
+            .instance()
+            .get(&DataKey::Admin)
+            .unwrap_or_else(|| env.panic_with_error(VotingRewardsError::NotInitialized));
+        if admin != stored_admin {
+            env.panic_with_error(VotingRewardsError::NotAuthorized);
+        }
+        if amount <= 0 {
+            env.panic_with_error(VotingRewardsError::InvalidAmount);
+        }
+        if amount > Self::available_pool(&env) {
+            env.panic_with_error(VotingRewardsError::InsufficientPool);
+        }
+
+        let reward_token = Self::reward_token(&env);
+        token::TokenClient::new(&env, &reward_token).transfer(
+            &env.current_contract_address(),
+            &to,
+            &amount,
+        );
+        events::emit_unallocated_withdrawn(&env, &to, amount);
     }
 
     /// Sweep unclaimed rewards from a finalized epoch back into the available pool.
@@ -333,12 +433,18 @@ impl VotingRewardsContract {
             env.panic_with_error(VotingRewardsError::EpochNotEnded);
         }
 
-        let unclaimed = epoch.total_reward_amount - epoch.claimed_amount;
+        let unclaimed = epoch
+            .total_reward_amount
+            .checked_sub(epoch.claimed_amount)
+            .unwrap_or_else(|| env.panic_with_error(VotingRewardsError::ArithmeticOverflow));
         if unclaimed > 0 {
             let allocated = Self::allocated(&env);
+            let remaining = allocated
+                .checked_sub(unclaimed)
+                .unwrap_or_else(|| env.panic_with_error(VotingRewardsError::ArithmeticOverflow));
             env.storage()
                 .instance()
-                .set(&DataKey::RewardsPool, &(allocated - unclaimed));
+                .set(&DataKey::RewardsPool, &remaining);
         }
 
         epoch.total_reward_amount = epoch.claimed_amount;
@@ -386,6 +492,19 @@ impl VotingRewardsContract {
     /// epoch's `total_reward_amount` against.
     pub fn get_available_pool(env: Env) -> i128 {
         Self::available_pool(&env)
+    }
+
+    pub fn get_claim_delay(env: Env) -> u32 {
+        env.storage()
+            .instance()
+            .get(&DataKey::ClaimDelayLedgers)
+            .unwrap_or(0)
+    }
+
+    pub fn get_epoch_published_ledger(env: Env, epoch_id: u64) -> Option<u32> {
+        env.storage()
+            .persistent()
+            .get(&DataKey::EpochPublishedLedger(epoch_id))
     }
 
     /// Propose a new admin address. The current admin remains active until
@@ -451,6 +570,78 @@ impl VotingRewardsContract {
             .instance()
             .set(&DataKey::EpochDurationLedgers, &new_duration_ledgers);
         events::emit_epoch_duration_updated(&env, new_duration_ledgers);
+    }
+
+    /// Set the claim dispute window (in ledgers). Admin-only.
+    /// Claims open at `published_ledger + delay`.
+    pub fn set_claim_delay(env: Env, admin: Address, delay_ledgers: u32) {
+        admin.require_auth();
+        let stored_admin: Address = env
+            .storage()
+            .instance()
+            .get(&DataKey::Admin)
+            .unwrap_or_else(|| env.panic_with_error(VotingRewardsError::NotInitialized));
+        if admin != stored_admin {
+            env.panic_with_error(VotingRewardsError::NotAuthorized);
+        }
+        env.storage()
+            .instance()
+            .set(&DataKey::ClaimDelayLedgers, &delay_ledgers);
+        events::emit_claim_delay_updated(&env, delay_ledgers);
+    }
+
+    /// Revoke an epoch root during the dispute window and release its allocation.
+    /// Admin-only. Only allowed before claims open and before any claims are made.
+    pub fn revoke_epoch_root(env: Env, admin: Address, epoch_id: u64) {
+        admin.require_auth();
+        let stored_admin: Address = env
+            .storage()
+            .instance()
+            .get(&DataKey::Admin)
+            .unwrap_or_else(|| env.panic_with_error(VotingRewardsError::NotInitialized));
+        if admin != stored_admin {
+            env.panic_with_error(VotingRewardsError::NotAuthorized);
+        }
+
+        let mut epoch = Self::must_get_epoch(&env, epoch_id);
+        if !epoch.finalized || epoch.merkle_root.is_none() {
+            env.panic_with_error(VotingRewardsError::EpochNotFinalized);
+        }
+        if epoch.claimed_amount > 0 {
+            env.panic_with_error(VotingRewardsError::AlreadyClaimed);
+        }
+
+        let delay: u32 = env
+            .storage()
+            .instance()
+            .get(&DataKey::ClaimDelayLedgers)
+            .unwrap_or(0);
+        let published_ledger: u32 = env
+            .storage()
+            .persistent()
+            .get(&DataKey::EpochPublishedLedger(epoch_id))
+            .unwrap_or(epoch.end_ledger);
+        if env.ledger().sequence() >= published_ledger.saturating_add(delay) {
+            env.panic_with_error(VotingRewardsError::ClaimNotOpen);
+        }
+
+        let released = epoch.total_reward_amount;
+        let allocated = Self::allocated(&env);
+        let remaining = allocated
+            .checked_sub(released)
+            .unwrap_or_else(|| env.panic_with_error(VotingRewardsError::ArithmeticOverflow));
+        env.storage().instance().set(&DataKey::RewardsPool, &remaining);
+
+        epoch.merkle_root = None;
+        epoch.total_reward_amount = 0;
+        epoch.claimed_amount = 0;
+        epoch.finalized = false;
+        Self::store_epoch(&env, &epoch);
+        env.storage()
+            .persistent()
+            .remove(&DataKey::EpochPublishedLedger(epoch_id));
+
+        events::emit_epoch_root_revoked(&env, epoch_id, released);
     }
 
     fn open_epoch(env: &Env, id: u64, duration: u32) {

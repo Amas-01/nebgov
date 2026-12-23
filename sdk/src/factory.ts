@@ -1,6 +1,7 @@
-import { Contract, Keypair, SorobanRpc, TransactionBuilder, BASE_FEE, nativeToScVal, scValToNative } from "@stellar/stellar-sdk";
+import { Contract, Keypair, SorobanRpc, TransactionBuilder, BASE_FEE, nativeToScVal, scValToNative, xdr } from "@stellar/stellar-sdk";
 import { DeploySettings, GovernorEntry, FactoryConfig, VoteType } from "./types";
 import { getRpcUrl, getNetworkPassphrase } from "./network";
+import { hexToBytes32 } from "./utils";
 
 export type { GovernorEntry, DeploySettings } from "./types";
 
@@ -116,11 +117,181 @@ export class FactoryClient {
   }
 
   /**
+   * The factory's configured native asset token contract, or `null` when
+   * unset. Used for deployer balance preflight checks.
+   */
+  async nativeToken(): Promise<string | null> {
+    const result = await this.server.simulateTransaction(
+      new TransactionBuilder(
+        await this.server.getAccount(this.contract.contractId()),
+        { fee: BASE_FEE, networkPassphrase: this.networkPassphrase },
+      )
+        .addOperation(this.contract.call("native_token"))
+        .setTimeout(30)
+        .build(),
+    );
+
+    if (SorobanRpc.Api.isSimulationError(result)) {
+      throw new Error("Simulation error fetching native token");
+    }
+
+    const raw = (result as SorobanRpc.Api.SimulateTransactionSuccessResponse)
+      .result?.retval;
+    if (!raw) return null;
+    const value = scValToNative(raw);
+    return value === null || value === undefined ? null : String(value);
+  }
+
+  /**
+   * Admin-only: update the WASM hashes used for subsequently deployed
+   * governor, timelock and token-votes contracts. Hashes are 32-byte hex
+   * strings (optionally `0x`-prefixed).
+   */
+  async updateWasmHashes(
+    admin: Keypair,
+    governorWasm: string,
+    timelockWasm: string,
+    tokenVotesWasm: string,
+  ): Promise<string> {
+    const { hash } = await this.submit(
+      admin,
+      "update_wasm_hashes",
+      nativeToScVal(admin.publicKey(), { type: "address" }),
+      nativeToScVal(hexToBytes32(governorWasm), { type: "bytes" }),
+      nativeToScVal(hexToBytes32(timelockWasm), { type: "bytes" }),
+      nativeToScVal(hexToBytes32(tokenVotesWasm), { type: "bytes" }),
+    );
+    return hash;
+  }
+
+  /** Admin-only: configure the native asset token used for deployer balance preflight checks. */
+  async setNativeToken(admin: Keypair, nativeToken: string): Promise<string> {
+    const { hash } = await this.submit(
+      admin,
+      "set_native_token",
+      nativeToScVal(admin.publicKey(), { type: "address" }),
+      nativeToScVal(nativeToken, { type: "address" }),
+    );
+    return hash;
+  }
+
+  /**
    * Deploy a new governor registry entry using the factory contract.
    * Returns the newly assigned governor ID.
    */
   async deploy(signer: Keypair, token: string, settings: DeploySettings): Promise<bigint> {
+    const { confirmed } = await this.submit(
+      signer,
+      "deploy",
+      ...this.deployArgs(signer.publicKey(), token, settings),
+    );
+    const raw = confirmed.returnValue;
+    if (!raw) {
+      throw new Error("No return value from confirmed deploy transaction");
+    }
+
+    return BigInt(scValToNative(raw));
+  }
+
+  /**
+   * Wallet-signing variant of {@link deploy}: builds the same transaction but
+   * hands the unsigned XDR to `signUnsignedXdr` (e.g. a wallet's
+   * `signTransaction`) instead of a raw {@link Keypair}.
+   */
+  async deployWithSign(
+    deployerPublicKey: string,
+    token: string,
+    settings: DeploySettings,
+    signUnsignedXdr: (xdr: string) => Promise<string>,
+  ): Promise<bigint> {
+    const { confirmed } = await this.submitWithSign(
+      deployerPublicKey,
+      signUnsignedXdr,
+      "deploy",
+      ...this.deployArgs(deployerPublicKey, token, settings),
+    );
+    const raw = confirmed.returnValue;
+    if (!raw) {
+      throw new Error("No return value from confirmed deploy transaction");
+    }
+
+    return BigInt(scValToNative(raw));
+  }
+
+  private deployArgs(deployer: string, token: string, settings: DeploySettings): xdr.ScVal[] {
+    return [
+      nativeToScVal(deployer, { type: "address" }),
+      nativeToScVal(token, { type: "address" }),
+      nativeToScVal(settings.votingDelay, { type: "u32" }),
+      nativeToScVal(settings.votingPeriod, { type: "u32" }),
+      nativeToScVal(settings.quorumNumerator, { type: "u32" }),
+      nativeToScVal(settings.proposalThreshold, { type: "i128" }),
+      nativeToScVal(settings.timelockDelay, { type: "u64" }),
+      nativeToScVal(settings.guardian, { type: "address" }),
+      nativeToScVal(this.voteTypeToUint(settings.voteType), { type: "u32" }),
+      nativeToScVal(settings.proposalGracePeriod, { type: "u32" }),
+    ];
+  }
+
+  private async submit(signer: Keypair, fn: string, ...args: xdr.ScVal[]) {
     const account = await this.server.getAccount(signer.publicKey());
+    // The contract takes a single `DeploySettings` struct (Soroban limits
+    // functions to 10 arguments). Map keys are the snake_case field names.
+    const settingsScVal = xdr.ScVal.scvMap([
+      new xdr.ScMapEntry({
+        key: xdr.ScVal.scvSymbol("execution_window"),
+        val: nativeToScVal(settings.executionWindow ?? 1_209_600n, { type: "u64" }),
+      }),
+      new xdr.ScMapEntry({
+        key: xdr.ScVal.scvSymbol("guardian"),
+        val: nativeToScVal(settings.guardian, { type: "address" }),
+      }),
+      new xdr.ScMapEntry({
+        key: xdr.ScVal.scvSymbol("proposal_grace_period"),
+        val: nativeToScVal(settings.proposalGracePeriod, { type: "u32" }),
+      }),
+      new xdr.ScMapEntry({
+        key: xdr.ScVal.scvSymbol("proposal_threshold"),
+        val: nativeToScVal(settings.proposalThreshold, { type: "i128" }),
+      }),
+      new xdr.ScMapEntry({
+        key: xdr.ScVal.scvSymbol("quorum_numerator"),
+        val: nativeToScVal(settings.quorumNumerator, { type: "u32" }),
+      }),
+      new xdr.ScMapEntry({
+        key: xdr.ScVal.scvSymbol("timelock_delay"),
+        val: nativeToScVal(settings.timelockDelay, { type: "u64" }),
+      }),
+      new xdr.ScMapEntry({
+        key: xdr.ScVal.scvSymbol("treasury_owners"),
+        val: settings.treasuryOwners
+          ? xdr.ScVal.scvVec(
+              settings.treasuryOwners.map((owner) =>
+                nativeToScVal(owner, { type: "address" }),
+              ),
+            )
+          : xdr.ScVal.scvVoid(),
+      }),
+      new xdr.ScMapEntry({
+        key: xdr.ScVal.scvSymbol("treasury_threshold"),
+        val:
+          settings.treasuryThreshold != null
+            ? nativeToScVal(settings.treasuryThreshold, { type: "u32" })
+            : xdr.ScVal.scvVoid(),
+      }),
+      new xdr.ScMapEntry({
+        key: xdr.ScVal.scvSymbol("vote_type"),
+        val: nativeToScVal(this.voteTypeToUint(settings.voteType), { type: "u32" }),
+      }),
+      new xdr.ScMapEntry({
+        key: xdr.ScVal.scvSymbol("voting_delay"),
+        val: nativeToScVal(settings.votingDelay, { type: "u32" }),
+      }),
+      new xdr.ScMapEntry({
+        key: xdr.ScVal.scvSymbol("voting_period"),
+        val: nativeToScVal(settings.votingPeriod, { type: "u32" }),
+      }),
+    ]);
     const tx = new TransactionBuilder(account, {
       fee: BASE_FEE,
       networkPassphrase: this.networkPassphrase,
@@ -130,14 +301,7 @@ export class FactoryClient {
           "deploy",
           nativeToScVal(signer.publicKey(), { type: "address" }),
           nativeToScVal(token, { type: "address" }),
-          nativeToScVal(settings.votingDelay, { type: "u32" }),
-          nativeToScVal(settings.votingPeriod, { type: "u32" }),
-          nativeToScVal(settings.quorumNumerator, { type: "u32" }),
-          nativeToScVal(settings.proposalThreshold, { type: "i128" }),
-          nativeToScVal(settings.timelockDelay, { type: "u64" }),
-          nativeToScVal(settings.guardian, { type: "address" }),
-          nativeToScVal(this.voteTypeToUint(settings.voteType), { type: "u32" }),
-          nativeToScVal(settings.proposalGracePeriod, { type: "u32" }),
+          settingsScVal,
         ),
       )
       .setTimeout(30)
@@ -147,16 +311,38 @@ export class FactoryClient {
     prepared.sign(signer);
     const result = await this.server.sendTransaction(prepared);
     if ((result as any).status === "ERROR") {
-      throw new Error("Deploy transaction failed");
+      throw new Error(`${fn} transaction failed`);
     }
 
-    const confirmed = await this.pollForConfirmation((result as any).hash);
-    const raw = confirmed.returnValue;
-    if (!raw) {
-      throw new Error("No return value from confirmed deploy transaction");
+    const hash = (result as any).hash as string;
+    return { hash, confirmed: await this.pollForConfirmation(hash) };
+  }
+
+  private async submitWithSign(
+    signerPublicKey: string,
+    signUnsignedXdr: (xdr: string) => Promise<string>,
+    fn: string,
+    ...args: xdr.ScVal[]
+  ) {
+    const account = await this.server.getAccount(signerPublicKey);
+    const tx = new TransactionBuilder(account, {
+      fee: BASE_FEE,
+      networkPassphrase: this.networkPassphrase,
+    })
+      .addOperation(this.contract.call(fn, ...args))
+      .setTimeout(30)
+      .build();
+
+    const prepared = await this.server.prepareTransaction(tx);
+    const signedXdr = await signUnsignedXdr(prepared.toXDR());
+    const signed = TransactionBuilder.fromXDR(signedXdr, this.networkPassphrase);
+    const result = await this.server.sendTransaction(signed);
+    if ((result as any).status === "ERROR") {
+      throw new Error(`${fn} transaction failed`);
     }
 
-    return BigInt(scValToNative(raw));
+    const hash = (result as any).hash as string;
+    return { hash, confirmed: await this.pollForConfirmation(hash) };
   }
 
   private async pollForConfirmation(

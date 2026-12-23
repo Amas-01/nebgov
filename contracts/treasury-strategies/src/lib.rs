@@ -127,7 +127,7 @@ impl TreasuryStrategiesContract {
     ) -> u64 {
         admin.require_auth();
         Self::require_admin(&env, &admin);
-        if max_allocation_bps as i128 > BPS_DENOMINATOR {
+        if max_allocation_bps == 0 || max_allocation_bps as i128 > BPS_DENOMINATOR {
             env.panic_with_error(TreasuryStrategiesError::InvalidBps);
         }
 
@@ -188,6 +188,59 @@ impl TreasuryStrategiesContract {
         emit_strategy_deactivated(&env, strategy_id);
     }
 
+    pub fn update_strategy(
+        env: Env,
+        admin: Address,
+        strategy_id: u64,
+        max_allocation_bps: u32,
+        withdrawal_cooldown_ledgers: u32,
+    ) {
+        admin.require_auth();
+        Self::require_admin(&env, &admin);
+        if max_allocation_bps == 0 || max_allocation_bps as i128 > BPS_DENOMINATOR {
+            env.panic_with_error(TreasuryStrategiesError::InvalidBps);
+        }
+
+        let strategy_key = DataKey::Strategy(strategy_id);
+        let mut strategy: Strategy = env
+            .storage()
+            .persistent()
+            .get(&strategy_key)
+            .unwrap_or_else(|| env.panic_with_error(TreasuryStrategiesError::StrategyNotFound));
+        strategy.max_allocation_bps = max_allocation_bps;
+        strategy.withdrawal_cooldown_ledgers = withdrawal_cooldown_ledgers;
+        env.storage().persistent().set(&strategy_key, &strategy);
+        env.storage()
+            .persistent()
+            .extend_ttl(&strategy_key, TTL_LEDGERS, TTL_LEDGERS);
+
+        emit_strategy_updated(
+            &env,
+            strategy_id,
+            max_allocation_bps,
+            withdrawal_cooldown_ledgers,
+        );
+    }
+
+    pub fn reactivate_strategy(env: Env, admin: Address, strategy_id: u64) {
+        admin.require_auth();
+        Self::require_admin(&env, &admin);
+
+        let strategy_key = DataKey::Strategy(strategy_id);
+        let mut strategy: Strategy = env
+            .storage()
+            .persistent()
+            .get(&strategy_key)
+            .unwrap_or_else(|| env.panic_with_error(TreasuryStrategiesError::StrategyNotFound));
+        strategy.active = true;
+        env.storage().persistent().set(&strategy_key, &strategy);
+        env.storage()
+            .persistent()
+            .extend_ttl(&strategy_key, TTL_LEDGERS, TTL_LEDGERS);
+
+        emit_strategy_reactivated(&env, strategy_id);
+    }
+
     pub fn deposit(env: Env, caller: Address, token: Address, amount: i128) {
         caller.require_auth();
         Self::require_treasury(&env, &caller);
@@ -196,19 +249,32 @@ impl TreasuryStrategiesContract {
         }
 
         let token_client = token::TokenClient::new(&env, &token);
-        token_client.transfer(&caller, &env.current_contract_address(), &amount);
-
         let balance_key = DataKey::TokenBalance(token.clone());
         let total_before: i128 = env.storage().persistent().get(&balance_key).unwrap_or(0);
-        let total_after = total_before + amount;
+        let contract_balance = token_client.balance(&env.current_contract_address());
+        let available = contract_balance - total_before;
+        if available < amount {
+            // Pull funds from the caller when they are not already held by this
+            // contract. Supports direct callers and treasury-multisig flows where
+            // funds were transferred in a prior approved treasury transaction.
+            token_client.transfer(&caller, &env.current_contract_address(), &amount);
+        }
+        let total_after = total_before
+            .checked_add(amount)
+            .unwrap_or_else(|| env.panic_with_error(TreasuryStrategiesError::InvalidAmount));
 
-        let (strategy_id, strategy, mut allocation) = Self::least_allocated_active_strategy_with_room(
-            &env,
-            &token,
-            amount,
-            total_after,
-        )
-        .unwrap_or_else(|e| env.panic_with_error(e));
+        // Caps are a share of the treasury's funds in this token: what the
+        // treasury still holds plus the principal already placed in strategies
+        // (this deposit included). Measuring against strategy principal alone
+        // made a lone strategy below 10_000 bps reject every deposit.
+        let treasury_funds = token_client
+            .balance(&caller)
+            .checked_add(total_after)
+            .unwrap_or_else(|| env.panic_with_error(TreasuryStrategiesError::InvalidAmount));
+
+        let (strategy_id, strategy, mut allocation) =
+            Self::least_allocated_active_strategy_with_room(&env, &token, amount, treasury_funds)
+                .unwrap_or_else(|e| env.panic_with_error(e));
 
         let new_alloc_amount = allocation.amount + amount;
 
@@ -329,10 +395,11 @@ impl TreasuryStrategiesContract {
             .get(&DataKey::Treasury)
             .unwrap_or_else(|| env.panic_with_error(TreasuryStrategiesError::NotInitialized));
 
+        let principal_amount = withdrawal.amount;
         let actual_amount = StrategyAdapterClient::new(&env, &strategy.adapter).adapter_withdraw(
             &env.current_contract_address(),
             &strategy.token,
-            &withdrawal.amount,
+            &principal_amount,
         );
 
         token::TokenClient::new(&env, &strategy.token).transfer(
@@ -343,9 +410,15 @@ impl TreasuryStrategiesContract {
 
         let balance_key = DataKey::TokenBalance(strategy.token.clone());
         let total: i128 = env.storage().persistent().get(&balance_key).unwrap_or(0);
+        // Track the principal allocation total; adapter yield/loss is reflected in the payout.
+        let remaining_total = if total >= principal_amount {
+            total - principal_amount
+        } else {
+            0
+        };
         env.storage()
             .persistent()
-            .set(&balance_key, &(total - actual_amount));
+            .set(&balance_key, &remaining_total);
         env.storage()
             .persistent()
             .extend_ttl(&balance_key, TTL_LEDGERS, TTL_LEDGERS);
@@ -356,7 +429,7 @@ impl TreasuryStrategiesContract {
             .persistent()
             .extend_ttl(&withdrawal_key, TTL_LEDGERS, TTL_LEDGERS);
 
-        emit_withdrawal_claimed(&env, withdrawal_id, actual_amount);
+        emit_withdrawal_claimed(&env, withdrawal_id, principal_amount, actual_amount);
     }
 
     pub fn get_strategy(env: Env, strategy_id: u64) -> Strategy {
@@ -409,11 +482,31 @@ impl TreasuryStrategiesContract {
         total
     }
 
+    /// `max_allocation_bps` of `treasury_funds`, computed without the
+    /// `bps * funds` product so it cannot overflow for any `i128` balance.
+    fn allocation_cap(treasury_funds: i128, max_allocation_bps: u32) -> i128 {
+        let bps = max_allocation_bps as i128;
+        (treasury_funds / BPS_DENOMINATOR) * bps
+            + (treasury_funds % BPS_DENOMINATOR) * bps / BPS_DENOMINATOR
+    }
+
+    /// Pick the active strategy for `token` with the lowest allocation that
+    /// can take `amount` without exceeding its cap, where each cap is
+    /// `max_allocation_bps` of `treasury_funds` (the treasury's balance plus
+    /// principal in strategies after this deposit).
+
+    pub fn get_token_balance(env: Env, token: Address) -> i128 {
+        env.storage()
+            .persistent()
+            .get(&DataKey::TokenBalance(token))
+            .unwrap_or(0)
+    }
+
     fn least_allocated_active_strategy_with_room(
         env: &Env,
         token: &Address,
         amount: i128,
-        total_after: i128,
+        treasury_funds: i128,
     ) -> Result<(u64, Strategy, Allocation), TreasuryStrategiesError> {
         let ids: Vec<u64> = env
             .storage()
@@ -448,7 +541,7 @@ impl TreasuryStrategiesContract {
                     deposited_ledger: 0,
                 });
 
-            let cap = (strategy.max_allocation_bps as i128 * total_after) / BPS_DENOMINATOR;
+            let cap = Self::allocation_cap(treasury_funds, strategy.max_allocation_bps);
             if allocation.amount + amount > cap {
                 continue;
             }

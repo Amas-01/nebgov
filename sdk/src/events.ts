@@ -22,6 +22,9 @@ const TOPICS = {
   legacyProposalCreated: "prop_crtd",
   legacyVoteCast: "vote",
   legacyProposalExecuted: "execute",
+  governorDeployed: "GovernorDeployed",
+  wasmHashesUpdated: "WasmHashesUpdated",
+  nativeTokenUpdated: "NativeTokenUpdated",
 } as const;
 
 export interface SorobanEvent {
@@ -1891,7 +1894,6 @@ export function subscribeToPoolFunded(address: string, callback: (event: Soroban
   return createTopicSubscription(address, VOTING_REWARDS_TOPICS.poolFunded, callback, opts);
 }
 
- feat/issues-1575-1577-1578-1583
 export interface EpochSweptEventData { epochId: bigint; remaining: bigint }
 export interface AdminSetEventData { admin: string }
 export interface EpochDurationUpdatedEventData { oldDuration: number; newDuration: number }
@@ -1909,19 +1911,104 @@ export interface LiquidityAddedEventData { provider: string; outcomeA: number; o
 export interface LiquidityRemovedEventData { provider: string; outcomeA: number; outcomeB: number; amountA: bigint; amountB: bigint; lpTokensBurned: bigint }
 export interface SwapEventData { trader: string; outcomeIn: number; outcomeOut: number; amountIn: bigint; amountOut: bigint; fee: bigint }
 export interface PoolFeeUpdatedEventData { outcomeA: number; outcomeB: number; oldFeeBps: number; newFeeBps: number }
+/** `create_pool` registered a pool's token pair. Outcomes are normalized (`outcomeA < outcomeB`); `tokenA` backs `outcomeA`, `tokenB` backs `outcomeB`. */
+export interface PoolCreatedEventData { outcomeA: number; outcomeB: number; tokenA: string; tokenB: string }
+/** `initialize_pool` created a pool with zero reserves and its starting fee. Outcomes are normalized (`outcomeA < outcomeB`). */
+export interface PoolInitializedEventData { outcomeA: number; outcomeB: number; feeBps: number }
 function parseLiquidityRecord(event: SorobanEvent, topic: string): EventRecord | null { return event.topic[0] === topic && isRecord(event.value) ? event.value : null; }
 export function parseLiquidityAddedEvent(event: SorobanEvent): LiquidityAddedEventData | null { const r = parseLiquidityRecord(event, "LiquidityAdded"); if (!r) return null; const outcomeA=toNumber(r.outcome_a), outcomeB=toNumber(r.outcome_b), amountA=toBigInt(r.amount_a), amountB=toBigInt(r.amount_b), lpTokensMinted=toBigInt(r.lp_tokens_minted); return outcomeA===null||outcomeB===null||amountA===null||amountB===null||lpTokensMinted===null?null:{provider:String(r.provider??event.topic[1]??""),outcomeA,outcomeB,amountA,amountB,lpTokensMinted}; }
 export function parseLiquidityRemovedEvent(event: SorobanEvent): LiquidityRemovedEventData | null { const r = parseLiquidityRecord(event, "LiquidityRemoved"); if (!r) return null; const outcomeA=toNumber(r.outcome_a), outcomeB=toNumber(r.outcome_b), amountA=toBigInt(r.amount_a), amountB=toBigInt(r.amount_b), lpTokensBurned=toBigInt(r.lp_tokens_burned); return outcomeA===null||outcomeB===null||amountA===null||amountB===null||lpTokensBurned===null?null:{provider:String(r.provider??event.topic[1]??""),outcomeA,outcomeB,amountA,amountB,lpTokensBurned}; }
 export function parseSwapEvent(event: SorobanEvent): SwapEventData | null { const r=parseLiquidityRecord(event,"Swap"); if(!r)return null; const outcomeIn=toNumber(r.outcome_in),outcomeOut=toNumber(r.outcome_out),amountIn=toBigInt(r.amount_in),amountOut=toBigInt(r.amount_out),fee=toBigInt(r.fee); return outcomeIn===null||outcomeOut===null||amountIn===null||amountOut===null||fee===null?null:{trader:String(r.trader??event.topic[1]??""),outcomeIn,outcomeOut,amountIn,amountOut,fee}; }
 export function parsePoolFeeUpdatedEvent(event: SorobanEvent): PoolFeeUpdatedEventData | null { const r=parseLiquidityRecord(event,"PoolFeeUpdated"); if(!r)return null; const outcomeA=toNumber(r.outcome_a),outcomeB=toNumber(r.outcome_b),oldFeeBps=toNumber(r.old_fee_bps),newFeeBps=toNumber(r.new_fee_bps); return outcomeA===null||outcomeB===null||oldFeeBps===null||newFeeBps===null?null:{outcomeA,outcomeB,oldFeeBps,newFeeBps}; }
+export function parsePoolCreatedEvent(event: SorobanEvent): PoolCreatedEventData | null {
+  const r = parseLiquidityRecord(event, "PoolCreated");
+  if (!r) return null;
+  const outcomeA = toNumber(r.outcome_a), outcomeB = toNumber(r.outcome_b);
+  if (outcomeA === null || outcomeB === null) return null;
+  if (typeof r.token_a !== "string" || typeof r.token_b !== "string") return null;
+  return { outcomeA, outcomeB, tokenA: r.token_a, tokenB: r.token_b };
+}
+export function parsePoolInitializedEvent(event: SorobanEvent): PoolInitializedEventData | null {
+  const r = parseLiquidityRecord(event, "PoolInitialized");
+  if (!r) return null;
+  const outcomeA = toNumber(r.outcome_a), outcomeB = toNumber(r.outcome_b), feeBps = toNumber(r.fee_bps);
+  return outcomeA === null || outcomeB === null || feeBps === null ? null : { outcomeA, outcomeB, feeBps };
+}
+export const subscribeToPoolCreated = (a:string,c:(e:SorobanEvent)=>void,o:SubscriptionOptions) => createTopicSubscription(a,"PoolCreated",c,o);
+export const subscribeToPoolInitialized = (a:string,c:(e:SorobanEvent)=>void,o:SubscriptionOptions) => createTopicSubscription(a,"PoolInitialized",c,o);
 export const subscribeToLiquidityAdded = (a:string,c:(e:SorobanEvent)=>void,o:SubscriptionOptions) => createTopicSubscription(a,"LiquidityAdded",c,o);
 export const subscribeToLiquidityRemoved = (a:string,c:(e:SorobanEvent)=>void,o:SubscriptionOptions) => createTopicSubscription(a,"LiquidityRemoved",c,o);
 export const subscribeToSwap = (a:string,c:(e:SorobanEvent)=>void,o:SubscriptionOptions) => createTopicSubscription(a,"Swap",c,o);
 export const subscribeToPoolFeeUpdated = (a:string,c:(e:SorobanEvent)=>void,o:SubscriptionOptions) => createTopicSubscription(a,"PoolFeeUpdated",c,o);
+// ── Token-votes wrapper events ────────────────────────────────────────────────
 
+export interface WrapperWrappedEventData { account: string; amount: bigint }
+export function parseWrapperWrappedEvent(event: SorobanEvent): WrapperWrappedEventData | null {
+  if (event.topic[0] !== "Wrapped" || !Array.isArray(event.value) || event.value.length < 2) return null;
+  const amount = toBigInt(event.value[1]);
+  if (amount === null) return null;
+  return { account: String(event.value[0] ?? event.topic[1] ?? ""), amount };
+}
 
+export interface WrapperUnwrappedEventData { account: string; amount: bigint }
+export function parseWrapperUnwrappedEvent(event: SorobanEvent): WrapperUnwrappedEventData | null {
+  if (event.topic[0] !== "Unwrapped" || !Array.isArray(event.value) || event.value.length < 2) return null;
+  const amount = toBigInt(event.value[1]);
+  if (amount === null) return null;
+  return { account: String(event.value[0] ?? event.topic[1] ?? ""), amount };
+}
 
- main
+export interface WrapperDelegateEventData { delegator: string; oldDelegatee: string; newDelegatee: string }
+export function parseWrapperDelegateEvent(event: SorobanEvent): WrapperDelegateEventData | null {
+  if (event.topic[0] !== "delegate" || !Array.isArray(event.value) || event.value.length < 2) return null;
+  return {
+    delegator: String(event.topic[1] ?? ""),
+    oldDelegatee: String(event.value[0] ?? ""),
+    newDelegatee: String(event.value[1] ?? ""),
+  };
+}
+
+export interface WithdrawalLockedEventData { account: string; lockedUntilLedger: number; ledger: number }
+export function parseWithdrawalLockedEvent(event: SorobanEvent): WithdrawalLockedEventData | null {
+  if (event.topic[0] !== "lock_wd" || !Array.isArray(event.value) || event.value.length < 3) return null;
+  const lockedUntilLedger = toNumber(event.value[1]);
+  const ledger = toNumber(event.value[2]);
+  if (lockedUntilLedger === null || ledger === null) return null;
+  return { account: String(event.value[0] ?? ""), lockedUntilLedger, ledger };
+}
+
+export function subscribeToWrapperWrapped(
+  wrapperAddress: string,
+  callback: (event: SorobanEvent) => void,
+  opts: SubscriptionOptions
+): () => void {
+  return createTopicSubscription(wrapperAddress, "Wrapped", callback, opts);
+}
+
+export function subscribeToWrapperUnwrapped(
+  wrapperAddress: string,
+  callback: (event: SorobanEvent) => void,
+  opts: SubscriptionOptions
+): () => void {
+  return createTopicSubscription(wrapperAddress, "Unwrapped", callback, opts);
+}
+
+export function subscribeToWrapperDelegate(
+  wrapperAddress: string,
+  callback: (event: SorobanEvent) => void,
+  opts: SubscriptionOptions
+): () => void {
+  return createTopicSubscription(wrapperAddress, "delegate", callback, opts);
+}
+
+export function subscribeToWithdrawalLocked(
+  wrapperAddress: string,
+  callback: (event: SorobanEvent) => void,
+  opts: SubscriptionOptions
+): () => void {
+  return createTopicSubscription(wrapperAddress, "lock_wd", callback, opts);
+}
+
 // ── Standalone governance and treasury contract events ───────────────────────
 // Event names are namespaced to avoid collisions with core governor/budget streams.
 // Soroban contracttype structs decode to snake_case objects; tuple values to arrays.
@@ -2305,19 +2392,42 @@ export function subscribeToBondRefunded(
   }, opts);
 }
 
-export interface BondSlashedEventData { proposer: string; descriptionHash: unknown; amount: bigint; recipient: string }
-export function parseBondSlashedEvent(event: SorobanEvent): BondSlashedEventData | null {
-  if (event.topic[0] !== "BondSlashed") return null;
-  const data = eventFields(event.value, ["description_hash", "amount", "recipient"]);
+export interface BondReleasedEventData { proposalId: bigint; proposer: string; amount: bigint }
+export function parseBondReleasedEvent(event: SorobanEvent): BondReleasedEventData | null {
+  if (event.topic[0] !== "BondReleased") return null;
+  const proposalId = toBigInt(event.topic[1]);
+  if (proposalId === null) return null;
+  const data = eventFields(event.value, ["proposer", "amount"]);
   if (!data) return null;
-  if (typeof event.topic[1] !== "string") return null;
-  const proposer = event.topic[1];
-  const descriptionHash = data.description_hash;
+  if (typeof data.proposer !== "string") return null;
+  const proposer = data.proposer;
   const amount = toBigInt(data.amount);
   if (amount === null) return null;
+  return { proposalId, proposer, amount };
+}
+export function subscribeToBondReleased(
+  contractAddress: string,
+  callback: (event: BondReleasedEventData) => void,
+  opts: SubscriptionOptions
+): () => void {
+  return createTopicSubscription(contractAddress, "BondReleased", (event) => {
+    const parsed = parseBondReleasedEvent(event);
+    if (parsed) callback(parsed);
+  }, opts);
+}
+
+export interface BondSlashedEventData { proposalId: bigint; recipient: string; amount: bigint }
+export function parseBondSlashedEvent(event: SorobanEvent): BondSlashedEventData | null {
+  if (event.topic[0] !== "BondSlashed") return null;
+  const proposalId = toBigInt(event.topic[1]);
+  if (proposalId === null) return null;
+  const data = eventFields(event.value, ["recipient", "amount"]);
+  if (!data) return null;
   if (typeof data.recipient !== "string") return null;
   const recipient = data.recipient;
-  return { proposer, descriptionHash, amount, recipient };
+  const amount = toBigInt(data.amount);
+  if (amount === null) return null;
+  return { proposalId, recipient, amount };
 }
 export function subscribeToBondSlashed(
   contractAddress: string,
@@ -2462,3 +2572,105 @@ export function subscribeToRecurringStreamCancelled(
   }, opts);
 }
 
+export interface RecurringStreamCompletedEventData { streamId: bigint; totalStreamed: bigint }
+export function parseRecurringStreamCompletedEvent(event: SorobanEvent): RecurringStreamCompletedEventData | null {
+  if (event.topic[0] !== "StrmCompleted") return null;
+  const data = eventFields(event.value, ["stream_id", "total_streamed"]);
+  if (!data) return null;
+  const streamId = toBigInt(data.stream_id);
+  if (streamId === null) return null;
+  const totalStreamed = toBigInt(data.total_streamed);
+  if (totalStreamed === null) return null;
+  return { streamId, totalStreamed };
+}
+export function subscribeToRecurringStreamCompleted(
+  contractAddress: string,
+  callback: (event: RecurringStreamCompletedEventData) => void,
+  opts: SubscriptionOptions
+): () => void {
+  return createTopicSubscription(contractAddress, "StrmCompleted", (event) => {
+    const parsed = parseRecurringStreamCompletedEvent(event);
+    if (parsed) callback(parsed);
+  }, opts);
+}
+
+
+// ─── Governor factory events ──────────────────────────────────────────────────
+
+/** Decoded `GovernorDeployed` event emitted by the governor factory. */
+export interface GovernorDeployedEventData {
+  id: bigint;
+  governor: string;
+  timelock: string;
+  tokenVotes: string;
+  governorWasm: string;
+  timelockWasm: string;
+  tokenVotesWasm: string;
+  treasury: string | null;
+  deployer: string;
+  timestamp: bigint;
+}
+
+export function parseGovernorDeployedEvent(
+  event: SorobanEvent
+): GovernorDeployedEventData | null {
+  if (event.topic[0] !== TOPICS.governorDeployed || !isRecord(event.value)) return null;
+  const id = toBigInt(event.value.id);
+  const timestamp = toBigInt(event.value.timestamp);
+  if (id === null || timestamp === null) return null;
+
+  return {
+    id,
+    governor: String(event.value.governor ?? ""),
+    timelock: String(event.value.timelock ?? ""),
+    tokenVotes: String(event.value.token_votes ?? ""),
+    governorWasm: String(event.value.governor_wasm ?? ""),
+    timelockWasm: String(event.value.timelock_wasm ?? ""),
+    tokenVotesWasm: String(event.value.token_votes_wasm ?? ""),
+    treasury: event.value.treasury == null ? null : String(event.value.treasury),
+    deployer: String(event.value.deployer ?? ""),
+    timestamp,
+  };
+}
+
+/** Decoded `WasmHashesUpdated` event emitted by the governor factory. */
+export interface WasmHashesUpdatedEventData {
+  governorWasm: string;
+  timelockWasm: string;
+  tokenVotesWasm: string;
+  timestamp: bigint;
+}
+
+export function parseWasmHashesUpdatedEvent(
+  event: SorobanEvent
+): WasmHashesUpdatedEventData | null {
+  if (event.topic[0] !== TOPICS.wasmHashesUpdated || !isRecord(event.value)) return null;
+  const timestamp = toBigInt(event.value.timestamp);
+  if (timestamp === null) return null;
+
+  return {
+    governorWasm: String(event.value.governor_wasm ?? ""),
+    timelockWasm: String(event.value.timelock_wasm ?? ""),
+    tokenVotesWasm: String(event.value.token_votes_wasm ?? ""),
+    timestamp,
+  };
+}
+
+/** Decoded `NativeTokenUpdated` event emitted by the governor factory. */
+export interface NativeTokenUpdatedEventData {
+  token: string;
+  timestamp: bigint;
+}
+
+export function parseNativeTokenUpdatedEvent(
+  event: SorobanEvent
+): NativeTokenUpdatedEventData | null {
+  if (event.topic[0] !== TOPICS.nativeTokenUpdated || !isRecord(event.value)) return null;
+  const timestamp = toBigInt(event.value.timestamp);
+  if (timestamp === null) return null;
+
+  return {
+    token: String(event.value.token ?? ""),
+    timestamp,
+  };
+}

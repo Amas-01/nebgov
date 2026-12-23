@@ -20,4 +20,5 @@ pub enum VotingRewardsError {
     EpochOverflow = 14,
     EpochAlreadySwept = 15,
     ArithmeticOverflow = 16,
+    ClaimNotOpen = 17,
 }

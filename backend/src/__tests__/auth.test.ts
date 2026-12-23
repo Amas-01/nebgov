@@ -45,7 +45,8 @@ describe("Auth Routes", () => {
 
   describe("POST /auth/login", () => {
     it("should create a new user and return access token with refresh cookie", async () => {
-      const response = await loginRequest().expect(200);
+      const response = await loginRequest();
+      expect(response.status).toBe(200);
 
       expect(response.body).toHaveProperty("accessToken");
       expect(response.body).toHaveProperty("user_id");
@@ -75,12 +76,14 @@ describe("Auth Routes", () => {
 
     it("should return existing user on subsequent login", async () => {
       // First login
-      const firstResponse = await loginRequest().expect(200);
+      const firstResponse = await loginRequest();
+      expect(firstResponse.status).toBe(200);
 
       const firstUserId = firstResponse.body.user_id;
 
       // Second login
-      const secondResponse = await loginRequest().expect(200);
+      const secondResponse = await loginRequest();
+      expect(secondResponse.status).toBe(200);
 
       expect(secondResponse.body.user_id).toBe(firstUserId);
 
@@ -281,6 +284,67 @@ describe("Auth Routes", () => {
         (expiresAt.getTime() - createdAt.getTime()) / (1000 * 60 * 60 * 24);
 
       expect(diffDays).toBeCloseTo(7, 0);
+    });
+  });
+
+  describe("Auth routes rate limiting", () => {
+    it("should rate limit /auth/challenge after 10 requests per minute", async () => {
+      const payload = { wallet_address: testWallet };
+
+      // Make 10 successful requests
+      for (let i = 0; i < 10; i++) {
+        const response = await request(app)
+          .post("/auth/challenge")
+          .send(payload);
+        expect(response.status).toBe(200);
+      }
+
+      // 11th request should be rate limited
+      const rateLimitedResponse = await request(app)
+        .post("/auth/challenge")
+        .send(payload);
+      expect(rateLimitedResponse.status).toBe(429);
+      expect(rateLimitedResponse.body.error).toContain("Too many");
+    });
+
+    it("should rate limit /auth/login after 10 requests per minute", async () => {
+      const payload = {
+        wallet_address: testWallet,
+        nonce: "a".repeat(64),
+        signature: "dGVzdA==",
+      };
+
+      // Make 10 requests (some will fail auth but should count toward rate limit)
+      for (let i = 0; i < 10; i++) {
+        const response = await request(app).post("/auth/login").send(payload);
+        // Response status might be 400/401 due to validation, but shouldn't be 429
+        expect(response.status).not.toBe(429);
+      }
+
+      // 11th request should be rate limited
+      const rateLimitedResponse = await request(app)
+        .post("/auth/login")
+        .send(payload);
+      expect(rateLimitedResponse.status).toBe(429);
+      expect(rateLimitedResponse.body.error).toContain("Too many");
+    });
+
+    it("should rate limit /auth/refresh after 10 requests per minute", async () => {
+      // Make 10 requests (even invalid ones count toward rate limit)
+      for (let i = 0; i < 10; i++) {
+        const response = await request(app)
+          .post("/auth/refresh")
+          .set("Cookie", ["refreshToken=invalid"]);
+        // Response status might be 401 due to auth, but shouldn't be 429
+        expect(response.status).not.toBe(429);
+      }
+
+      // 11th request should be rate limited
+      const rateLimitedResponse = await request(app)
+        .post("/auth/refresh")
+        .set("Cookie", ["refreshToken=invalid"]);
+      expect(rateLimitedResponse.status).toBe(429);
+      expect(rateLimitedResponse.body.error).toContain("Too many");
     });
   });
 });

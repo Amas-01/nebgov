@@ -11,7 +11,13 @@ const PERSISTENT_TTL_LEDGERS: u32 = 6_307_200;
 #[contracterror]
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum WrapperError {
-    NotInitialized = 1,
+    AlreadyInitialized = 1,
+    InvalidAmount = 2,
+    NotAdmin = 3,
+    WithdrawalLocked = 4,
+    InsufficientBalance = 5,
+    /// The requested ledger is in the future.
+    FutureLedger = 6,
 }
 
 /// A voting power checkpoint at a specific ledger sequence.
@@ -24,13 +30,14 @@ pub struct Checkpoint {
 
 #[contracttype]
 pub enum DataKey {
-    Delegate(Address),    // delegator -> delegatee
-    Checkpoints(Address), // account -> Vec<Checkpoint>
-    TotalCheckpoints,     // global total supply checkpoints
-    UnderlyingToken,      // SEP-41 token being wrapped
+    Delegate(Address),                    // delegator -> delegatee
+    Checkpoints(Address),                 // account -> Vec<Checkpoint>
+    TotalCheckpoints,                     // global total supply checkpoints
+    UnderlyingToken,                      // SEP-41 token being wrapped
     Admin,
-    LockedUntil(Address), // address -> ledger until which withdrawal is locked
-    DepositorBalance(Address), // depositor -> wrapped token balance
+    MaxLockLedgers,                       // max end_ledger - current_ledger for lock_withdrawal
+    LockedUntil(Address),                 // address -> ledger until which withdrawal is locked
+    DepositorBalance(Address),            // depositor -> wrapped token balance
 }
 
 #[contract]
@@ -205,10 +212,9 @@ impl TokenVotesWrapperContract {
             .persistent()
             .get(&lock_key)
             .unwrap_or(0);
-        assert!(
-            env.ledger().sequence() > locked_until,
-            "withdrawal locked: tokens used in active proposal"
-        );
+        if env.ledger().sequence() <= locked_until {
+            env.panic_with_error(WrapperError::WithdrawalLocked);
+        }
         Self::extend_ttl(env, &lock_key);
 
         let delegate_key = DataKey::Delegate(from.clone());
@@ -220,7 +226,9 @@ impl TokenVotesWrapperContract {
         Self::extend_ttl(env, &delegate_key);
 
         let current_balance = Self::get_depositor_balance_internal(env, from.clone());
-        assert!(amount <= current_balance, "InsufficientBalance");
+        if amount > current_balance {
+            env.panic_with_error(WrapperError::InsufficientBalance);
+        }
         Self::set_depositor_balance(env, from.clone(), current_balance - amount);
 
         Self::move_voting_power(env, Some(&delegatee), None, amount);
@@ -250,27 +258,56 @@ impl TokenVotesWrapperContract {
 
 #[contractimpl]
 impl TokenVotesWrapperContract {
-    /// Initialize with the underlying SEP-41 token and admin.
-    pub fn initialize(env: Env, admin: Address, underlying_token: Address) {
+    /// Initialize with the underlying SEP-41 token, admin, and max lock ledgers.
+    ///
+    /// `max_lock_ledgers` defines the maximum number of ledgers into the future
+    /// that `lock_withdrawal` may set `LockedUntil` for. This prevents admins from
+    /// permanently locking users' tokens — once the ledger passes `now + max_lock_ledgers`,
+    /// the lock automatically expires.
+    pub fn initialize(
+        env: Env,
+        admin: Address,
+        underlying_token: Address,
+        max_lock_ledgers: u32,
+    ) {
         admin.require_auth();
-        assert!(
-            env.storage()
-                .instance()
-                .get::<_, Address>(&DataKey::Admin)
-                .is_none(),
-            "already initialized"
-        );
+        if env.storage().instance().get::<_, Address>(&DataKey::Admin).is_some() {
+            env.panic_with_error(WrapperError::AlreadyInitialized);
+        }
         env.storage().instance().set(&DataKey::Admin, &admin);
         env.storage()
             .instance()
             .set(&DataKey::UnderlyingToken, &underlying_token);
+        env.storage()
+            .instance()
+            .set(&DataKey::MaxLockLedgers, &max_lock_ledgers);
+    }
+
+    /// Update the maximum number of ledgers into the future that
+    /// `lock_withdrawal` may set `LockedUntil` for.
+    ///
+    /// The new value must be > 0 and the resulting lock end_ledger
+    /// (when combined with `now`) must not exceed `u32::MAX`.
+    pub fn update_max_lock_ledgers(env: Env, new_max: u32) {
+        admin.require_auth();
+        let current_max: u32 = env
+            .storage()
+            .instance()
+            .get(&DataKey::MaxLockLedgers)
+            .unwrap_or(0);
+        if new_max == 0 || new_max <= current_max {
+            env.panic_with_error(WrapperError::InvalidAmount);
+        }
+        env.storage().instance().set(&DataKey::MaxLockLedgers, &new_max);
     }
 
     /// Deposit `amount` of the underlying SEP-41 token and receive 1:1 wrapped voting tokens.
     /// Automatically self-delegates if the depositor has no delegatee set.
     pub fn deposit(env: Env, from: Address, amount: i128) {
         from.require_auth();
-        assert!(amount > 0, "amount must be positive");
+        if amount <= 0 {
+            env.panic_with_error(WrapperError::InvalidAmount);
+        }
         Self::do_deposit_logic(&env, &from, amount);
         env.events().publish(
             (Symbol::new(&env, "Wrapped"), from.clone()),
@@ -283,7 +320,9 @@ impl TokenVotesWrapperContract {
     /// track wrapped-supply and voting-power changes.
     pub fn wrap(env: Env, caller: Address, amount: i128) {
         caller.require_auth();
-        assert!(amount > 0, "amount must be positive");
+        if amount <= 0 {
+            env.panic_with_error(WrapperError::InvalidAmount);
+        }
         Self::do_deposit_logic(&env, &caller, amount);
         env.events().publish(
             (Symbol::new(&env, "Wrapped"), caller.clone()),
@@ -295,7 +334,9 @@ impl TokenVotesWrapperContract {
     /// Reverts if the caller is locked (has voting power in an active proposal).
     pub fn withdraw(env: Env, from: Address, amount: i128) {
         from.require_auth();
-        assert!(amount > 0, "amount must be positive");
+        if amount <= 0 {
+            env.panic_with_error(WrapperError::InvalidAmount);
+        }
         Self::do_withdraw_logic(&env, &from, amount);
         env.events().publish(
             (Symbol::new(&env, "Unwrapped"), from.clone()),
@@ -309,7 +350,9 @@ impl TokenVotesWrapperContract {
     /// wrapped-supply and voting-power changes.
     pub fn unwrap(env: Env, caller: Address, amount: i128) {
         caller.require_auth();
-        assert!(amount > 0, "amount must be positive");
+        if amount <= 0 {
+            env.panic_with_error(WrapperError::InvalidAmount);
+        }
         Self::do_withdraw_logic(&env, &caller, amount);
         env.events().publish(
             (Symbol::new(&env, "Unwrapped"), caller.clone()),
@@ -333,7 +376,7 @@ impl TokenVotesWrapperContract {
             .persistent()
             .set(&DataKey::Delegate(delegator.clone()), &delegatee);
         let delegate_key = DataKey::Delegate(delegator.clone());
-        Self::extend_ttl(env, &delegate_key);
+        Self::extend_ttl(&env, &delegate_key);
 
         if old_delegatee != delegatee {
             Self::move_voting_power(&env, Some(&old_delegatee), Some(&delegatee), balance);
@@ -348,6 +391,12 @@ impl TokenVotesWrapperContract {
     /// Lock withdrawal for `from` until `end_ledger`.
     /// Called by an authorized governor contract when a proposal is active.
     /// If a lock already exists, extends it to the maximum of current and new end_ledger.
+    ///
+    /// The `end_ledger` must not be more than `max_lock_ledgers` ledgers in the future
+    /// from the current block. This ensures users' underlying tokens can always eventually
+    /// be withdrawn — the lock is meant to be temporary (e.g., for an active vote),
+    /// not permanent. Without this bound, an admin could lock users' tokens indefinitely
+    /// with no way to undo it.
     pub fn lock_withdrawal(env: Env, caller: Address, from: Address, end_ledger: u32) {
         caller.require_auth();
         // Only the admin (governor) can call this
@@ -356,7 +405,21 @@ impl TokenVotesWrapperContract {
             .instance()
             .get(&DataKey::Admin)
             .unwrap_or_else(|| env.panic_with_error(WrapperError::NotInitialized));
-        assert_eq!(caller, admin, "only admin can lock withdrawals");
+        if caller != admin {
+            env.panic_with_error(WrapperError::NotAdmin);
+        }
+
+        let max_lock_ledgers: u32 = env
+            .storage()
+            .instance()
+            .get(&DataKey::MaxLockLedgers)
+            .unwrap_or(0);
+        let current_ledger = env.ledger().sequence();
+        // Reject end_ledger that is too far in the future:
+        // end_ledger must be <= current_ledger + max_lock_ledgers
+        if end_ledger.saturating_sub(current_ledger) > max_lock_ledgers {
+            env.panic_with_error(WrapperError::InvalidAmount);
+        }
 
         let current_lock: u32 = env
             .storage()
@@ -368,7 +431,7 @@ impl TokenVotesWrapperContract {
         env.storage()
             .persistent()
             .set(&DataKey::LockedUntil(from.clone()), &extended_ledger);
-        Self::extend_ttl(env, &DataKey::LockedUntil(from.clone()));
+        Self::extend_ttl(&env, &DataKey::LockedUntil(from.clone()));
         env.events().publish(
             (symbol_short!("lock_wd"),),
             (from, extended_ledger, env.ledger().sequence()),
@@ -391,6 +454,9 @@ impl TokenVotesWrapperContract {
 
     /// Get snapshot voting power at a past ledger.
     pub fn get_past_votes(env: Env, account: Address, ledger: u32) -> i128 {
+        if ledger > env.ledger().sequence() {
+            env.panic_with_error(WrapperError::FutureLedger);
+        }
         let key = DataKey::Checkpoints(account);
         let cps: Vec<Checkpoint> = env
             .storage()
@@ -403,6 +469,9 @@ impl TokenVotesWrapperContract {
 
     /// Get total wrapped token supply at a past ledger.
     pub fn get_past_total_supply(env: Env, ledger: u32) -> i128 {
+        if ledger > env.ledger().sequence() {
+            env.panic_with_error(WrapperError::FutureLedger);
+        }
         let key = DataKey::TotalCheckpoints;
         let cps: Vec<Checkpoint> = env
             .storage()
@@ -535,7 +604,7 @@ mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "InsufficientBalance")]
+    #[should_panic(expected = "Error(Contract, #5)")]
     fn test_withdraw_rejects_overdraw_from_shared_delegatee() {
         let env = Env::default();
         env.mock_all_auths();
@@ -565,7 +634,7 @@ mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "withdrawal locked")]
+    #[should_panic(expected = "Error(Contract, #4)")]
     fn test_withdraw_locked() {
         let env = Env::default();
         env.mock_all_auths();
@@ -590,7 +659,7 @@ mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "withdrawal locked")]
+    #[should_panic(expected = "Error(Contract, #4)")]
     fn test_lock_withdrawal_does_not_shorten_existing_lock() {
         let env = Env::default();
         env.mock_all_auths();
@@ -760,5 +829,213 @@ mod tests {
             wrapper.try_lock_withdrawal(&admin, &user, &1000_u32),
             Err(Ok(WrapperError::NotInitialized))
         ));
+    }
+
+    #[test]
+    fn test_get_past_votes_rejects_future_ledger() {
+        let env = Env::default();
+        env.mock_all_auths();
+
+        let admin = Address::generate(&env);
+        let user = Address::generate(&env);
+
+        let sac = env.register_stellar_asset_contract_v2(admin.clone());
+        let token_addr = sac.address();
+        soroban_sdk::token::StellarAssetClient::new(&env, &token_addr).mint(&user, &1000_i128);
+
+        let wrapper_id = env.register(TokenVotesWrapperContract, ());
+        let wrapper = TokenVotesWrapperContractClient::new(&env, &wrapper_id);
+        wrapper.initialize(&admin, &token_addr);
+        wrapper.deposit(&user, &100_i128);
+
+        let current = env.ledger().sequence();
+        let err = wrapper
+            .try_get_past_votes(&user, &(current + 1))
+            .unwrap_err()
+            .unwrap();
+        assert_eq!(err, WrapperError::FutureLedger.into());
+    }
+
+    #[test]
+    fn test_get_past_total_supply_rejects_future_ledger() {
+        let env = Env::default();
+        env.mock_all_auths();
+
+        let admin = Address::generate(&env);
+        let user = Address::generate(&env);
+
+        let sac = env.register_stellar_asset_contract_v2(admin.clone());
+        let token_addr = sac.address();
+        soroban_sdk::token::StellarAssetClient::new(&env, &token_addr).mint(&user, &1000_i128);
+
+        let wrapper_id = env.register(TokenVotesWrapperContract, ());
+        let wrapper = TokenVotesWrapperContractClient::new(&env, &wrapper_id);
+        wrapper.initialize(&admin, &token_addr);
+        wrapper.deposit(&user, &100_i128);
+
+        let current = env.ledger().sequence();
+        let err = wrapper
+            .try_get_past_total_supply(&(current + 1))
+            .unwrap_err()
+            .unwrap();
+        assert_eq!(err, WrapperError::FutureLedger.into());
+    }
+
+    #[test]
+    fn test_initialize_with_max_lock_ledgers() {
+        let env = Env::default();
+        env.mock_all_auths();
+
+        let admin = Address::generate(&env);
+        let user = Address::generate(&env);
+        let sac = env.register_stellar_asset_contract_v2(admin.clone());
+        let token_addr = sac.address();
+
+        let wrapper_id = env.register(TokenVotesWrapperContract, ());
+        let wrapper = TokenVotesWrapperContractClient::new(&env, &wrapper_id);
+        // 1000 ledgers ~ 5000 seconds ~ ~1.4 hours at 5s/block
+        wrapper.initialize(&admin, &token_addr, &1000_u32);
+
+        let max: u32 = env
+            .storage()
+            .instance()
+            .get(&DataKey::MaxLockLedgers)
+            .unwrap_or(0);
+        assert_eq!(max, 1000);
+    }
+
+    #[test]
+    #[should_panic(expected = "Error(Contract, #2)")]
+    fn test_initialize_with_zero_max_lock_ledgers() {
+        let env = Env::default();
+        env.mock_all_auths();
+
+        let admin = Address::generate(&env);
+        let user = Address::generate(&env);
+        let sac = env.register_stellar_asset_contract_v2(admin.clone());
+        let token_addr = sac.address();
+
+        let wrapper_id = env.register(TokenVotesWrapperContract, ());
+        let wrapper = TokenVotesWrapperContractClient::new(&env, &wrapper_id);
+        wrapper.initialize(&admin, &token_addr, &0_u32);
+    }
+
+    #[test]
+    fn test_update_max_lock_ledgers() {
+        let env = Env::default();
+        env.mock_all_auths();
+
+        let admin = Address::generate(&env);
+        let user = Address::generate(&env);
+        let sac = env.register_stellar_asset_contract_v2(admin.clone());
+        let token_addr = sac.address();
+
+        let wrapper_id = env.register(TokenVotesWrapperContract, ());
+        let wrapper = TokenVotesWrapperContractClient::new(&env, &wrapper_id);
+        wrapper.initialize(&admin, &token_addr, &100_u32);
+
+        // Admin can update the max lock ledgers
+        wrapper.update_max_lock_ledgers(&env, &200_u32);
+
+        let max: u32 = env
+            .storage()
+            .instance()
+            .get(&DataKey::MaxLockLedgers)
+            .unwrap_or(0);
+        assert_eq!(max, 200);
+    }
+
+    #[test]
+    #[should_panic(expected = "Error(Contract, #2)")]
+    fn test_update_max_lock_ledgers_rejects_zero() {
+        let env = Env::default();
+        env.mock_all_auths();
+
+        let admin = Address::generate(&env);
+        let user = Address::generate(&env);
+        let sac = env.register_stellar_asset_contract_v2(admin.clone());
+        let token_addr = sac.address();
+
+        let wrapper_id = env.register(TokenVotesWrapperContract, ());
+        let wrapper = TokenVotesWrapperContractClient::new(&env, &wrapper_id);
+        wrapper.initialize(&admin, &token_addr, &100_u32);
+
+        // Cannot set max to 0
+        wrapper.update_max_lock_ledgers(&env, &0_u32);
+    }
+
+    #[test]
+    fn test_lock_withdrawal_rejects_too_future() {
+        let env = Env::default();
+        env.mock_all_auths();
+
+        let admin = Address::generate(&env);
+        let user = Address::generate(&env);
+        let sac = env.register_stellar_asset_contract_v2(admin.clone());
+        let token_addr = sac.address();
+
+        let wrapper_id = env.register(TokenVotesWrapperContract, ());
+        let wrapper = TokenVotesWrapperContractClient::new(&env, &wrapper_id);
+        // max_lock_ledgers = 100
+        wrapper.initialize(&admin, &token_addr, &100_u32);
+
+        // Current ledger is 0, so end_ledger > 0 + 100 = 101 should be rejected
+        // end_ledger = 200 is 200 ledgers in the future, exceeding max of 100
+        wrapper.lock_withdrawal(&admin, &user, &200_u32);
+    }
+
+    #[test]
+    fn test_lock_withdrawal_within_bounds() {
+        let env = Env::default();
+        env.mock_all_auths();
+
+        let admin = Address::generate(&env);
+        let user = Address::generate(&env);
+        let sac = env.register_stellar_asset_contract_v2(admin.clone());
+        let token_addr = sac.address();
+
+        let wrapper_id = env.register(TokenVotesWrapperContract, ());
+        let wrapper = TokenVotesWrapperContractClient::new(&env, &wrapper_id);
+        // max_lock_ledgers = 500
+        wrapper.initialize(&admin, &token_addr, &500_u32);
+
+        // end_ledger = 100 is within 0 + 500 = 500, should succeed
+        wrapper.lock_withdrawal(&admin, &user, &100_u32);
+
+        let locked_until: u32 = env
+            .storage()
+            .persistent()
+            .get(&DataKey::LockedUntil(user.clone()))
+            .unwrap_or(0);
+        assert_eq!(locked_until, 100);
+    }
+
+    #[test]
+    fn test_lock_withdrawal_extends_existing_lock() {
+        let env = Env::default();
+        env.mock_all_auths();
+
+        let admin = Address::generate(&env);
+        let user = Address::generate(&env);
+        let sac = env.register_stellar_asset_contract_v2(admin.clone());
+        let token_addr = sac.address();
+
+        let wrapper_id = env.register(TokenVotesWrapperContract, ());
+        let wrapper = TokenVotesWrapperContractClient::new(&env, &wrapper_id);
+        // max_lock_ledgers = 1000
+        wrapper.initialize(&admin, &token_addr, &1000_u32);
+
+        // First lock until ledger 100
+        wrapper.lock_withdrawal(&admin, &user, &100_u32);
+
+        // Extend to 500 (within bounds: 500 - 0 <= 1000)
+        wrapper.lock_withdrawal(&admin, &user, &500_u32);
+
+        let locked_until: u32 = env
+            .storage()
+            .persistent()
+            .get(&DataKey::LockedUntil(user.clone()))
+            .unwrap_or(0);
+        assert_eq!(locked_until, 500);
     }
 }

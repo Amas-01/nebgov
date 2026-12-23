@@ -772,6 +772,20 @@ export enum TreasuryErrorCode {
   StreamAlreadyRevoked = 19,
   StreamEndBeforeStart = 20,
   StreamSpendNotFound = 21,
+  InvalidOwners = 22,
+  Unauthorized = 23,
+  InvalidPeriod = 24,
+  InvalidAmount = 25,
+  AlreadyApproved = 26,
+  InvalidTxState = 27,
+  EmptyRecipients = 28,
+  SpendingCapExceeded = 29,
+  CannotSlashLastOwner = 30,
+  NotSlashed = 31,
+  AlreadyOwner = 32,
+  ReentrantExecution = 33,
+  TxExpired = 34,
+  InvalidThreshold = 35,
 
   // SDK-level codes
   SimulationFailed = 100,
@@ -804,6 +818,21 @@ const TREASURY_MESSAGES: Record<TreasuryErrorCode, string> = {
   [TreasuryErrorCode.StreamAlreadyRevoked]: "Stream has already been revoked",
   [TreasuryErrorCode.StreamEndBeforeStart]: "Stream end ledger is before start ledger",
   [TreasuryErrorCode.StreamSpendNotFound]: "Stream spend record not found",
+  [TreasuryErrorCode.InvalidOwners]: "Treasury owners must not be empty",
+  [TreasuryErrorCode.Unauthorized]: "Caller is not authorized for this treasury operation",
+  [TreasuryErrorCode.InvalidPeriod]: "Treasury period must be positive",
+  [TreasuryErrorCode.InvalidAmount]: "Treasury amount is invalid",
+  [TreasuryErrorCode.AlreadyApproved]: "Signer has already approved this transaction",
+  [TreasuryErrorCode.InvalidTxState]: "Treasury transaction is not pending",
+  [TreasuryErrorCode.EmptyRecipients]: "Treasury batch recipients must not be empty",
+  [TreasuryErrorCode.SpendingCapExceeded]: "Treasury spending cap would be exceeded",
+  [TreasuryErrorCode.CannotSlashLastOwner]: "The final treasury owner cannot be slashed",
+  [TreasuryErrorCode.NotSlashed]: "Treasury signer is not slashed",
+  [TreasuryErrorCode.AlreadyOwner]: "Treasury signer is already an owner",
+  [TreasuryErrorCode.ReentrantExecution]: "Reentrant treasury execution is blocked",
+  [TreasuryErrorCode.TxExpired]: "Treasury transaction has expired",
+  [TreasuryErrorCode.InvalidThreshold]:
+    "Treasury threshold must be between 1 and the number of owners",
   [TreasuryErrorCode.SimulationFailed]: "Simulation failed",
   [TreasuryErrorCode.TransactionFailed]: "Transaction failed",
   [TreasuryErrorCode.TransactionTimeout]: "Transaction timed out",
@@ -1066,6 +1095,7 @@ export enum ProposalBondsErrorCode {
   NotAuthorized = 9,
   InvalidBondAmount = 10,
   InvalidLockWindow = 11,
+  ProposerMismatch = 12,
 
   // SDK-level codes
   SimulationFailed = 100,
@@ -1090,6 +1120,7 @@ const PROPOSAL_BONDS_MESSAGES: Record<ProposalBondsErrorCode, string> = {
   [ProposalBondsErrorCode.NotAuthorized]: "Caller is not authorized to perform this action",
   [ProposalBondsErrorCode.InvalidBondAmount]: "Bond amount must be positive",
   [ProposalBondsErrorCode.InvalidLockWindow]: "Lock window must exceed grace period and be shorter than bond storage lifetime",
+  [ProposalBondsErrorCode.ProposerMismatch]: "The proposal belongs to another proposer",
   [ProposalBondsErrorCode.SimulationFailed]: "Simulation failed",
   [ProposalBondsErrorCode.TransactionFailed]: "Transaction failed",
   [ProposalBondsErrorCode.TransactionTimeout]: "Transaction timed out",
@@ -1473,6 +1504,10 @@ export enum VotingRewardsErrorCode {
   AlreadyClaimed = 11,
   InvalidProof = 12,
   EpochOverclaimed = 13,
+  EpochOverflow = 14,
+  EpochAlreadySwept = 15,
+  ArithmeticOverflow = 16,
+  ClaimNotOpen = 17,
 
   // SDK-level codes
   SimulationFailed = 100,
@@ -1500,6 +1535,10 @@ const VOTING_REWARDS_MESSAGES: Record<VotingRewardsErrorCode, string> = {
     "The Merkle proof does not verify against this epoch's published root",
   [VotingRewardsErrorCode.EpochOverclaimed]:
     "This claim would exceed the epoch's total allocated rewards",
+  [VotingRewardsErrorCode.EpochOverflow]: "Epoch id overflowed",
+  [VotingRewardsErrorCode.EpochAlreadySwept]: "This epoch has already been swept",
+  [VotingRewardsErrorCode.ArithmeticOverflow]: "Arithmetic overflow in reward accounting",
+  [VotingRewardsErrorCode.ClaimNotOpen]: "Claims are not open yet for this epoch",
   [VotingRewardsErrorCode.SimulationFailed]: "Simulation failed",
   [VotingRewardsErrorCode.TransactionFailed]: "Transaction failed",
   [VotingRewardsErrorCode.TransactionTimeout]: "Transaction timed out",
@@ -1549,7 +1588,7 @@ export function parseVotingRewardsError(
   );
 }
 
-export enum GuardianCouncilErrorCode { AlreadyInitialized=1, NotInitialized=2, NotAMember=3, ActionNotFound=4, AlreadyExecuted=5, ThresholdNotMet=6, ActionExpired=7, NotApproved=8, InvalidThreshold=9, InvalidMembers=10, DuplicateMember=11, MemberNotFound=12, ActionCancelled=13, SimulationFailed=100, TransactionFailed=101, TransactionTimeout=102 }
+export enum GuardianCouncilErrorCode { AlreadyInitialized=1, NotInitialized=2, NotAMember=3, ActionNotFound=4, AlreadyExecuted=5, ThresholdNotMet=6, ActionExpired=7, NotApproved=8, InvalidThreshold=9, InvalidMembers=10, DuplicateMember=11, MemberNotFound=12, ActionCancelled=14, SimulationFailed=100, TransactionFailed=101, TransactionTimeout=102 }
 const GUARDIAN_COUNCIL_MESSAGES: Record<GuardianCouncilErrorCode,string> = {
   [GuardianCouncilErrorCode.AlreadyInitialized]: "Contract is already initialized", [GuardianCouncilErrorCode.NotInitialized]: "Contract has not been initialized", [GuardianCouncilErrorCode.NotAMember]: "Caller is not a council member", [GuardianCouncilErrorCode.ActionNotFound]: "Guardian action not found", [GuardianCouncilErrorCode.AlreadyExecuted]: "Action has already been executed", [GuardianCouncilErrorCode.ThresholdNotMet]: "Approval threshold has not been met", [GuardianCouncilErrorCode.ActionExpired]: "Guardian action has expired", [GuardianCouncilErrorCode.NotApproved]: "Member approval was not found", [GuardianCouncilErrorCode.InvalidThreshold]: "Invalid council threshold", [GuardianCouncilErrorCode.InvalidMembers]: "Invalid council members", [GuardianCouncilErrorCode.DuplicateMember]: "Council member is duplicated", [GuardianCouncilErrorCode.MemberNotFound]: "Council member not found", [GuardianCouncilErrorCode.ActionCancelled]: "Action has been cancelled", [GuardianCouncilErrorCode.SimulationFailed]: "Simulation failed", [GuardianCouncilErrorCode.TransactionFailed]: "Transaction failed", [GuardianCouncilErrorCode.TransactionTimeout]: "Transaction timed out",
 };

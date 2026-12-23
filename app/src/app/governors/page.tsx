@@ -26,6 +26,10 @@ interface GovernorCardData {
   governor: string;
   timelock: string;
   token: string;
+  governor_wasm: string;
+  timelock_wasm: string;
+  token_votes_wasm: string;
+  treasury: string | null;
   deployer: string;
   tokenName: string | null;
   proposalCount: number;
@@ -313,6 +317,17 @@ export default function GovernorsPage() {
                   <div className="rounded-2xl bg-gray-50 p-4">
                     <p className="text-xs uppercase tracking-wide text-gray-400">Governor UI</p>
                     <p className="mt-2 text-sm text-gray-700 dark:text-gray-200">Not available</p>
+                  </div>
+                  <div className="rounded-2xl bg-gray-50 p-4">
+                    <p className="text-xs uppercase tracking-wide text-gray-400">Contract versions</p>
+                    <p className="mt-2 text-xs font-mono text-gray-700 dark:text-gray-200 break-all">
+                      gov {governor.governor_wasm?.slice(0, 12)}… · timelock {governor.timelock_wasm?.slice(0, 12)}… · votes {governor.token_votes_wasm?.slice(0, 12)}…
+                    </p>
+                    {governor.treasury && (
+                      <p className="mt-1 text-xs font-mono text-gray-500 dark:text-gray-400 break-all">
+                        treasury {governor.treasury}
+                      </p>
+                    )}
                   </div>
                 </div>
               </div>

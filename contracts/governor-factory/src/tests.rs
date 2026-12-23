@@ -1,5 +1,5 @@
 use super::*;
-use soroban_sdk::{testutils::{Address as _, Ledger as _}, token, Address, BytesN, Env};
+use soroban_sdk::{testutils::{storage::Persistent as _, Address as _, Ledger as _}, token, Address, BytesN, Env};
 
 use sorogov_governor::GovernorContract;
 use sorogov_timelock::TimelockContract;
@@ -27,6 +27,32 @@ fn upload_wasms(env: &Env) -> (BytesN<32>, BytesN<32>, BytesN<32>) {
     let timelock_hash = env.deployer().upload_contract_wasm(timelock_wasm::WASM);
     let token_votes_hash = env.deployer().upload_contract_wasm(token_votes_wasm::WASM);
     (governor_hash, timelock_hash, token_votes_hash)
+}
+
+/// Build deploy settings with the treasury fields defaulted to "no treasury".
+fn deploy_settings(
+    guardian: &Address,
+    voting_delay: u32,
+    voting_period: u32,
+    quorum_numerator: u32,
+    proposal_threshold: i128,
+    timelock_delay: u64,
+    vote_type: u32,
+    proposal_grace_period: u32,
+) -> DeploySettings {
+    DeploySettings {
+        voting_delay,
+        voting_period,
+        quorum_numerator,
+        proposal_threshold,
+        timelock_delay,
+        guardian: guardian.clone(),
+        vote_type,
+        proposal_grace_period,
+        execution_window: 1_209_600,
+        treasury_owners: None,
+        treasury_threshold: None,
+    }
 }
 
 // ─── GovernorDeployed event ───────────────────────────────────────────────────
@@ -60,14 +86,7 @@ fn test_deploy_emits_governor_deployed_event_with_all_addresses() {
     let id = factory.deploy(
         &deployer,
         &token,
-        &100u32,
-        &1000u32,
-        &50u32,
-        &0i128,
-        &3600u64,
-        &guardian,
-        &1u32,
-        &120_960u32,
+        &deploy_settings(&guardian, 100, 1000, 50, 0, 3600, 1, 120_960),
     );
 
     // Capture events before any further contract calls (each call resets the event buffer)
@@ -139,14 +158,7 @@ fn test_deploy_full_stack() {
     let id = factory.deploy(
         &deployer,
         &token,
-        &100u32,     // voting_delay
-        &1000u32,    // voting_period
-        &50u32,      // quorum_numerator
-        &1000i128,   // proposal_threshold
-        &3600u64,    // timelock_delay
-        &guardian,   // guardian
-        &1u32,       // vote_type (1=Extended)
-        &120_960u32, // proposal_grace_period (~7 days)
+        &deploy_settings(&guardian, 100, 1000, 50, 1000, 3600, 1, 120_960),
     );
 
     assert_eq!(id, 1);
@@ -240,14 +252,7 @@ fn test_deploy_rejects_insufficient_native_balance_before_deploy() {
     factory.deploy(
         &deployer,
         &token,
-        &100u32,
-        &1000u32,
-        &50u32,
-        &0i128,
-        &3600u64,
-        &guardian,
-        &1u32,
-        &120_960u32,
+        &deploy_settings(&guardian, 100, 1000, 50, 0, 3600, 1, 120_960),
     );
 }
 
@@ -279,14 +284,7 @@ fn test_deploy_allows_sufficient_native_balance() {
     let id = factory.deploy(
         &deployer,
         &token,
-        &100u32,
-        &1000u32,
-        &50u32,
-        &0i128,
-        &3600u64,
-        &guardian,
-        &1u32,
-        &120_960u32,
+        &deploy_settings(&guardian, 100, 1000, 50, 0, 3600, 1, 120_960),
     );
 
     assert_eq!(id, 1);
@@ -317,26 +315,12 @@ fn test_second_deploy_has_different_addresses() {
     let id1 = factory.deploy(
         &deployer,
         &token,
-        &100u32,
-        &1000u32,
-        &50u32,
-        &0i128,
-        &86400u64,
-        &guardian,
-        &1u32,
-        &120_960u32,
+        &deploy_settings(&guardian, 100, 1000, 50, 0, 86400, 1, 120_960),
     );
     let id2 = factory.deploy(
         &deployer,
         &token,
-        &200u32,
-        &2000u32,
-        &40u32,
-        &0i128,
-        &43200u64,
-        &guardian,
-        &1u32,
-        &120_960u32,
+        &deploy_settings(&guardian, 200, 2000, 40, 0, 43200, 1, 120_960),
     );
 
     assert_eq!(id1, 1);
@@ -384,14 +368,7 @@ fn test_deploy_rejects_zero_voting_period() {
     factory.deploy(
         &deployer,
         &token,
-        &100u32,
-        &0u32, // zero voting_period — must be rejected
-        &50u32,
-        &0i128,
-        &3600u64,
-        &guardian,
-        &1u32,
-        &120_960u32,
+        &deploy_settings(&guardian, 100, 0, 50, 0, 3600, 1, 120_960),
     );
 }
 
@@ -421,14 +398,7 @@ fn test_deploy_accepts_zero_quorum_numerator() {
     let id = factory.deploy(
         &deployer,
         &token,
-        &100u32,
-        &1000u32,
-        &0u32, // zero quorum_numerator — must be accepted
-        &0i128,
-        &3600u64,
-        &guardian,
-        &1u32,
-        &120_960u32,
+        &deploy_settings(&guardian, 100, 1000, 0, 0, 3600, 1, 120_960),
     );
     assert_eq!(id, 1, "deploy with quorum_numerator=0 must succeed");
     assert_eq!(factory.governor_count(), 1);
@@ -460,14 +430,7 @@ fn test_deploy_rejects_quorum_numerator_above_100() {
     factory.deploy(
         &deployer,
         &token,
-        &100u32,
-        &1000u32,
-        &101u32, // quorum_numerator > 100 — must be rejected
-        &0i128,
-        &3600u64,
-        &guardian,
-        &1u32,
-        &120_960u32,
+        &deploy_settings(&guardian, 100, 1000, 101, 0, 3600, 1, 120_960),
     );
 }
 
@@ -495,14 +458,7 @@ fn test_deploy_rejects_zero_timelock_delay() {
     factory.deploy(
         &deployer,
         &token,
-        &100u32,
-        &1000u32,
-        &50u32,
-        &0i128,
-        &0u64, // zero timelock_delay — must be rejected
-        &guardian,
-        &1u32,
-        &120_960u32,
+        &deploy_settings(&guardian, 100, 1000, 50, 0, 0, 1, 120_960),
     );
 }
 
@@ -530,14 +486,7 @@ fn test_deploy_rejects_invalid_vote_type() {
     factory.deploy(
         &deployer,
         &token,
-        &100u32,
-        &1000u32,
-        &50u32,
-        &0i128,
-        &3600u64,
-        &guardian,
-        &99u32, // invalid vote_type — must be rejected
-        &120_960u32,
+        &deploy_settings(&guardian, 100, 1000, 50, 0, 3600, 99, 120_960),
     );
 }
 
@@ -554,7 +503,7 @@ fn test_set_native_token_before_initialize_returns_typed_error() {
 
     assert!(matches!(
         factory.try_set_native_token(&admin, &native_token),
-        Err(Ok(FactoryError::NotInitialized))
+        Err(Ok(e)) if e == FactoryError::NotInitialized.into()
     ));
 }
 
@@ -634,7 +583,7 @@ fn test_get_governor_unknown_id_returns_typed_error() {
 
     assert!(matches!(
         factory.try_get_governor(&42u64),
-        Err(Ok(FactoryError::GovernorNotFound))
+        Err(Ok(e)) if e == FactoryError::GovernorNotFound.into()
     ));
 }
 
@@ -668,16 +617,9 @@ fn test_deploy_missing_wasm_returns_typed_error() {
             factory.try_deploy(
                 &deployer,
                 &token,
-                &100u32,
-                &1000u32,
-                &50u32,
-                &0i128,
-                &3600u64,
-                &guardian,
-                &1u32,
-                &120_960u32,
+                &deploy_settings(&guardian, 100, 1000, 50, 0, 3600, 1, 120_960),
             ),
-            Err(Ok(FactoryError::WasmNotFound))
+            Err(Ok(e)) if e == FactoryError::WasmNotFound.into()
         ));
     }
 }
