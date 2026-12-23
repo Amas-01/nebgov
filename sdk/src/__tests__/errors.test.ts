@@ -2,10 +2,16 @@ import {
   CoSponsorshipError,
   CoSponsorshipErrorCode,
   extractContractErrorCode,
+  FactoryError,
+  FactoryErrorCode,
   GovernorError,
   GovernorErrorCode,
+  LiquidityError,
+  LiquidityErrorCode,
   parseCoSponsorshipError,
+  parseFactoryError,
   parseGovernorError,
+  parseLiquidityError,
   parseTimelockError,
   parseTreasuryError,
   parseVotesError,
@@ -328,5 +334,148 @@ describe("parseVotesError", () => {
     expect(parseVotesError(undefined).code).toBe(
       VotesErrorCode.SimulationFailed,
     );
+  });
+});
+
+describe("FactoryError", () => {
+  it("preserves name and Error inheritance", () => {
+    const err = new FactoryError(
+      FactoryErrorCode.InvalidVotingPeriod,
+      "voting period invalid",
+    );
+    expect(err).toBeInstanceOf(Error);
+    expect(err).toBeInstanceOf(FactoryError);
+    expect(err.name).toBe("FactoryError");
+  });
+
+  it.each(
+    numericEnumValues(FactoryErrorCode),
+  )("covers FactoryErrorCode value %i", (code) => {
+    const err = new FactoryError(code as FactoryErrorCode, `message-${code}`);
+    expect(err.code).toBe(code);
+  });
+
+  it("preserves all discriminants without collision", () => {
+    // Test that existing discriminants are preserved (1-8)
+    expect(FactoryErrorCode.InvalidVotingPeriod).toBe(1);
+    expect(FactoryErrorCode.InvalidQuorumNumerator).toBe(2);
+    expect(FactoryErrorCode.InvalidTimelockDelay).toBe(3);
+    expect(FactoryErrorCode.InvalidVoteType).toBe(4);
+    expect(FactoryErrorCode.InsufficientBalance).toBe(5);
+    expect(FactoryErrorCode.WasmNotFound).toBe(6);
+    expect(FactoryErrorCode.NotInitialized).toBe(7);
+    expect(FactoryErrorCode.GovernorNotFound).toBe(8);
+    // New discriminants appended
+    expect(FactoryErrorCode.AlreadyInitialized).toBe(9);
+    expect(FactoryErrorCode.NotAdmin).toBe(10);
+  });
+});
+
+describe("parseFactoryError", () => {
+  const contractCodes = numericEnumValues(FactoryErrorCode).filter(
+    (code) => code < 100,
+  );
+
+  it("returns typed FactoryError for known codes", () => {
+    const err = parseFactoryError({ error: "Error(Contract, #9)" });
+    expect(err).toBeInstanceOf(FactoryError);
+    expect(err.code).toBe(FactoryErrorCode.AlreadyInitialized);
+    expect(err.message).toContain("already initialized");
+  });
+
+  it.each(contractCodes)("handles FactoryErrorCode contract value %i", (code) => {
+    const err = parseFactoryError({ error: `Error(Contract, #${code})` });
+    expect(err).toBeInstanceOf(FactoryError);
+    expect(err.code).toBe(code);
+    expect(err.message.length).toBeGreaterThan(0);
+  });
+
+  it("maps transaction failures", () => {
+    const err = parseFactoryError({ status: "ERROR", error: "deploy rejected" });
+    expect(err.code).toBe(FactoryErrorCode.TransactionFailed);
+    expect(err.message).toContain("Transaction failed");
+  });
+
+  it("maps simulation failures", () => {
+    const err = parseFactoryError({ error: "simulate rejected" });
+    expect(err.code).toBe(FactoryErrorCode.SimulationFailed);
+  });
+});
+
+describe("LiquidityError", () => {
+  it("preserves name and Error inheritance", () => {
+    const err = new LiquidityError(
+      LiquidityErrorCode.DeadlineExpired,
+      "deadline exceeded",
+    );
+    expect(err).toBeInstanceOf(Error);
+    expect(err).toBeInstanceOf(LiquidityError);
+    expect(err.name).toBe("LiquidityError");
+  });
+
+  it.each(
+    numericEnumValues(LiquidityErrorCode),
+  )("covers LiquidityErrorCode value %i", (code) => {
+    const err = new LiquidityError(code as LiquidityErrorCode, `message-${code}`);
+    expect(err.code).toBe(code);
+  });
+
+  it("preserves all discriminants without collision", () => {
+    // Test that existing discriminants are preserved (1-14)
+    expect(LiquidityErrorCode.InvalidAmount).toBe(1);
+    expect(LiquidityErrorCode.InsufficientShares).toBe(2);
+    expect(LiquidityErrorCode.ImbalancedDeposit).toBe(3);
+    expect(LiquidityErrorCode.ArithmeticOverflow).toBe(4);
+    expect(LiquidityErrorCode.PoolNotFound).toBe(5);
+    expect(LiquidityErrorCode.InsufficientReserves).toBe(6);
+    expect(LiquidityErrorCode.SameOutcome).toBe(7);
+    expect(LiquidityErrorCode.BelowMinLiquidity).toBe(8);
+    expect(LiquidityErrorCode.AlreadyInitialized).toBe(9);
+    expect(LiquidityErrorCode.FeeTooHigh).toBe(10);
+    expect(LiquidityErrorCode.SlippageExceeded).toBe(11);
+    expect(LiquidityErrorCode.NotGovernor).toBe(12);
+    expect(LiquidityErrorCode.DepositTooSmall).toBe(13);
+    expect(LiquidityErrorCode.PoolTokensNotFound).toBe(14);
+    // New discriminants appended
+    expect(LiquidityErrorCode.NotInitialized).toBe(15);
+    expect(LiquidityErrorCode.DeadlineExpired).toBe(16);
+  });
+});
+
+describe("parseLiquidityError", () => {
+  const contractCodes = numericEnumValues(LiquidityErrorCode).filter(
+    (code) => code < 100,
+  );
+
+  it("returns typed LiquidityError for known codes", () => {
+    const err = parseLiquidityError({ error: "Error(Contract, #15)" });
+    expect(err).toBeInstanceOf(LiquidityError);
+    expect(err.code).toBe(LiquidityErrorCode.NotInitialized);
+    expect(err.message).toContain("not been initialized");
+  });
+
+  it("handles DeadlineExpired code", () => {
+    const err = parseLiquidityError({ error: "Error(Contract, #16)" });
+    expect(err).toBeInstanceOf(LiquidityError);
+    expect(err.code).toBe(LiquidityErrorCode.DeadlineExpired);
+    expect(err.message).toContain("deadline");
+  });
+
+  it.each(contractCodes)("handles LiquidityErrorCode contract value %i", (code) => {
+    const err = parseLiquidityError({ error: `Error(Contract, #${code})` });
+    expect(err).toBeInstanceOf(LiquidityError);
+    expect(err.code).toBe(code);
+    expect(err.message.length).toBeGreaterThan(0);
+  });
+
+  it("maps transaction failures", () => {
+    const err = parseLiquidityError({ status: "ERROR", error: "swap rejected" });
+    expect(err.code).toBe(LiquidityErrorCode.TransactionFailed);
+    expect(err.message).toContain("Transaction failed");
+  });
+
+  it("maps simulation failures", () => {
+    const err = parseLiquidityError({ error: "simulate rejected" });
+    expect(err.code).toBe(LiquidityErrorCode.SimulationFailed);
   });
 });

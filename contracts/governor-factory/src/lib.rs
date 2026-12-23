@@ -3,8 +3,8 @@
 #![allow(deprecated)]
 
 use soroban_sdk::{
-    contract, contractclient, contracterror, contractimpl, contracttype, token,
-    Address, BytesN, Env, Vec,
+    contract, contractclient, contracterror, contractimpl, contracttype, token, Address, BytesN,
+    Env, Vec,
 };
 
 mod events;
@@ -26,6 +26,8 @@ pub enum FactoryError {
     WasmNotFound = 6,
     NotInitialized = 7,
     GovernorNotFound = 8,
+    AlreadyInitialized = 9,
+    NotAdmin = 10,
 }
 
 #[contracttype]
@@ -112,7 +114,7 @@ impl GovernorFactoryContract {
         token_votes_wasm: BytesN<32>,
     ) {
         if env.storage().instance().has(&DataKey::Admin) {
-            panic!("already initialized");
+            env.panic_with_error(FactoryError::AlreadyInitialized);
         }
         admin.require_auth();
         env.storage().instance().set(&DataKey::Admin, &admin);
@@ -143,7 +145,7 @@ impl GovernorFactoryContract {
             .get(&DataKey::Admin)
             .unwrap_or_else(|| env.panic_with_error(FactoryError::NotInitialized));
         if admin != stored_admin {
-            panic!("not admin");
+            env.panic_with_error(FactoryError::NotAdmin);
         }
 
         env.storage()
@@ -167,7 +169,7 @@ impl GovernorFactoryContract {
             .get(&DataKey::Admin)
             .unwrap_or_else(|| env.panic_with_error(FactoryError::NotInitialized));
         if admin != stored_admin {
-            panic!("not admin");
+            env.panic_with_error(FactoryError::NotAdmin);
         }
 
         env.storage()

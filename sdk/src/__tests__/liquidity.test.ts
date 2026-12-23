@@ -217,5 +217,84 @@ describe("LiquidityClient", () => {
         /swap transaction was rejected/,
       );
     });
+
+    it("addLiquidityWithSign computes default deadline from current ledger", async () => {
+      const mockGetLatestLedger = jest
+        .fn()
+        .mockResolvedValueOnce({ sequence: 1000 });
+      Object.defineProperty(client, "server", {
+        value: {
+          ...server,
+          getLatestLedger: mockGetLatestLedger,
+        },
+      });
+
+      await client.addLiquidityWithSign(validGAddr, 0, 1, 100n, 200n, 50n, sign);
+
+      // Deadline should be current (1000) + 12 = 1012
+      expect(mockNativeToScVal).toHaveBeenCalledWith(1012, { type: "u32" });
+    });
+
+    it("addLiquidityWithSign uses provided deadline when supplied", async () => {
+      const hash = await client.addLiquidityWithSign(
+        validGAddr,
+        0,
+        1,
+        100n,
+        200n,
+        50n,
+        sign,
+        2000, // explicit deadline
+      );
+
+      expect(hash).toBe("tx-hash");
+      expect(mockNativeToScVal).toHaveBeenCalledWith(2000, { type: "u32" });
+    });
+
+    it("removeLiquidityWithSign computes default deadline from current ledger", async () => {
+      const mockGetLatestLedger = jest
+        .fn()
+        .mockResolvedValueOnce({ sequence: 1000 });
+      Object.defineProperty(client, "server", {
+        value: {
+          ...server,
+          getLatestLedger: mockGetLatestLedger,
+        },
+      });
+
+      await client.removeLiquidityWithSign(validGAddr, 0, 1, 75n, sign);
+
+      // Deadline should be current (1000) + 12 = 1012
+      expect(mockNativeToScVal).toHaveBeenCalledWith(1012, { type: "u32" });
+    });
+
+    it("removeLiquidityWithSign uses provided deadline when supplied", async () => {
+      await client.removeLiquidityWithSign(validGAddr, 0, 1, 75n, sign, 2000);
+
+      expect(mockNativeToScVal).toHaveBeenCalledWith(2000, { type: "u32" });
+    });
+
+    it("swapWithSign computes default deadline from current ledger", async () => {
+      const mockGetLatestLedger = jest
+        .fn()
+        .mockResolvedValueOnce({ sequence: 1000 });
+      Object.defineProperty(client, "server", {
+        value: {
+          ...server,
+          getLatestLedger: mockGetLatestLedger,
+        },
+      });
+
+      await client.swapWithSign(validGAddr, 0, 1, 30n, 25n, sign);
+
+      // Deadline should be current (1000) + 12 = 1012
+      expect(mockNativeToScVal).toHaveBeenCalledWith(1012, { type: "u32" });
+    });
+
+    it("swapWithSign uses provided deadline when supplied", async () => {
+      await client.swapWithSign(validGAddr, 0, 1, 30n, 25n, sign, 2000);
+
+      expect(mockNativeToScVal).toHaveBeenCalledWith(2000, { type: "u32" });
+    });
   });
 });

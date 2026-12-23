@@ -236,6 +236,220 @@ export class TimelockError extends Error {
   }
 }
 
+// ─── Governor Factory Errors ──────────────────────────────────────────────────
+
+/**
+ * Error codes for the GovernorFactory contract + SDK transport layer.
+ *
+ * Codes 1–99 mirror the on-chain FactoryError enum values
+ * (contracts/governor-factory/src/lib.rs).
+ */
+export enum FactoryErrorCode {
+  // On-chain contract errors (match contracts/governor-factory/src/lib.rs)
+  InvalidVotingPeriod = 1,
+  InvalidQuorumNumerator = 2,
+  InvalidTimelockDelay = 3,
+  InvalidVoteType = 4,
+  InsufficientBalance = 5,
+  WasmNotFound = 6,
+  NotInitialized = 7,
+  GovernorNotFound = 8,
+  AlreadyInitialized = 9,
+  NotAdmin = 10,
+
+  // SDK-level codes
+  SimulationFailed = 100,
+  TransactionFailed = 101,
+  TransactionTimeout = 102,
+  MissingReturnValue = 103,
+}
+
+const FACTORY_MESSAGES: Record<FactoryErrorCode, string> = {
+  [FactoryErrorCode.InvalidVotingPeriod]:
+    "Voting period must be greater than zero",
+  [FactoryErrorCode.InvalidQuorumNumerator]:
+    "Quorum numerator must be between 0 and 100",
+  [FactoryErrorCode.InvalidTimelockDelay]:
+    "Timelock delay must be greater than zero",
+  [FactoryErrorCode.InvalidVoteType]:
+    "Vote type must be 0 (Simple), 1 (Extended), or 2 (Quadratic)",
+  [FactoryErrorCode.InsufficientBalance]:
+    "Deployer has insufficient balance to cover deployment costs",
+  [FactoryErrorCode.WasmNotFound]:
+    "Required WASM hash not found in factory storage",
+  [FactoryErrorCode.NotInitialized]:
+    "Factory has not been initialized yet",
+  [FactoryErrorCode.GovernorNotFound]:
+    "Governor registry entry not found",
+  [FactoryErrorCode.AlreadyInitialized]:
+    "Factory is already initialized",
+  [FactoryErrorCode.NotAdmin]:
+    "Only the configured admin may perform this action",
+  [FactoryErrorCode.SimulationFailed]: "Simulation failed",
+  [FactoryErrorCode.TransactionFailed]: "Transaction failed",
+  [FactoryErrorCode.TransactionTimeout]: "Transaction timed out",
+  [FactoryErrorCode.MissingReturnValue]: "No return value from contract",
+};
+
+export class FactoryError extends Error {
+  readonly name = "FactoryError";
+
+  constructor(
+    public readonly code: FactoryErrorCode,
+    message: string,
+    public readonly cause?: unknown,
+  ) {
+    super(message);
+    Object.setPrototypeOf(this, FactoryError.prototype);
+  }
+}
+
+/**
+ * Parse a raw Soroban RPC error into a typed {@link FactoryError}.
+ */
+export function parseFactoryError(
+  raw: SorobanRpcError | string | null | undefined,
+  cause?: unknown,
+): FactoryError {
+  const contractCode = extractContractErrorCode(raw);
+  if (contractCode !== null) {
+    const code = contractCode as FactoryErrorCode;
+    const message =
+      FACTORY_MESSAGES[code] ?? `Factory contract error #${contractCode}`;
+    return new FactoryError(code, message, cause);
+  }
+
+  if (hasErrorStatus(raw)) {
+    return new FactoryError(
+      FactoryErrorCode.TransactionFailed,
+      `${FACTORY_MESSAGES[FactoryErrorCode.TransactionFailed]}: ${errorText(raw) || "unknown"}`,
+      cause,
+    );
+  }
+
+  return new FactoryError(
+    FactoryErrorCode.SimulationFailed,
+    `${FACTORY_MESSAGES[FactoryErrorCode.SimulationFailed]}: ${errorText(raw) || "unknown"}`,
+    cause,
+  );
+}
+
+// ─── Liquidity Errors ─────────────────────────────────────────────────────────
+
+/**
+ * Error codes for the Liquidity contract + SDK transport layer.
+ *
+ * Codes 1–99 mirror the on-chain LiquidityError enum values
+ * (contracts/liquidity/src/lib.rs).
+ */
+export enum LiquidityErrorCode {
+  // On-chain contract errors (match contracts/liquidity/src/lib.rs)
+  InvalidAmount = 1,
+  InsufficientShares = 2,
+  ImbalancedDeposit = 3,
+  ArithmeticOverflow = 4,
+  PoolNotFound = 5,
+  InsufficientReserves = 6,
+  SameOutcome = 7,
+  BelowMinLiquidity = 8,
+  AlreadyInitialized = 9,
+  FeeTooHigh = 10,
+  SlippageExceeded = 11,
+  NotGovernor = 12,
+  DepositTooSmall = 13,
+  PoolTokensNotFound = 14,
+  NotInitialized = 15,
+  DeadlineExpired = 16,
+
+  // SDK-level codes
+  SimulationFailed = 100,
+  TransactionFailed = 101,
+  TransactionTimeout = 102,
+  MissingReturnValue = 103,
+}
+
+const LIQUIDITY_MESSAGES: Record<LiquidityErrorCode, string> = {
+  [LiquidityErrorCode.InvalidAmount]:
+    "Amount must be positive (not zero or negative)",
+  [LiquidityErrorCode.InsufficientShares]:
+    "Caller does not have sufficient LP shares for this operation",
+  [LiquidityErrorCode.ImbalancedDeposit]:
+    "Deposit does not maintain the pool's current reserve ratio",
+  [LiquidityErrorCode.ArithmeticOverflow]:
+    "Arithmetic overflow while calculating or updating pool accounting",
+  [LiquidityErrorCode.PoolNotFound]:
+    "Pool does not exist for the given outcome pair",
+  [LiquidityErrorCode.InsufficientReserves]:
+    "Pool reserve is zero, cannot perform this operation",
+  [LiquidityErrorCode.SameOutcome]:
+    "Input and output outcomes must be different",
+  [LiquidityErrorCode.BelowMinLiquidity]:
+    "Withdrawn liquidity is below the minimum required",
+  [LiquidityErrorCode.AlreadyInitialized]:
+    "Liquidity contract is already initialized",
+  [LiquidityErrorCode.FeeTooHigh]:
+    "Swap fee exceeds the allowed maximum",
+  [LiquidityErrorCode.SlippageExceeded]:
+    "Output amount is below the caller's minimum tolerance",
+  [LiquidityErrorCode.NotGovernor]:
+    "Caller is not the configured governor",
+  [LiquidityErrorCode.DepositTooSmall]:
+    "Deposit amount is below the minimum required",
+  [LiquidityErrorCode.PoolTokensNotFound]:
+    "Token pair for pool is missing from storage",
+  [LiquidityErrorCode.NotInitialized]:
+    "Liquidity contract has not been initialized yet",
+  [LiquidityErrorCode.DeadlineExpired]:
+    "The deadline for this operation has been exceeded",
+  [LiquidityErrorCode.SimulationFailed]: "Simulation failed",
+  [LiquidityErrorCode.TransactionFailed]: "Transaction failed",
+  [LiquidityErrorCode.TransactionTimeout]: "Transaction timed out",
+  [LiquidityErrorCode.MissingReturnValue]: "No return value from contract",
+};
+
+export class LiquidityError extends Error {
+  readonly name = "LiquidityError";
+
+  constructor(
+    public readonly code: LiquidityErrorCode,
+    message: string,
+    public readonly cause?: unknown,
+  ) {
+    super(message);
+    Object.setPrototypeOf(this, LiquidityError.prototype);
+  }
+}
+
+/**
+ * Parse a raw Soroban RPC error into a typed {@link LiquidityError}.
+ */
+export function parseLiquidityError(
+  raw: SorobanRpcError | string | null | undefined,
+  cause?: unknown,
+): LiquidityError {
+  const contractCode = extractContractErrorCode(raw);
+  if (contractCode !== null) {
+    const code = contractCode as LiquidityErrorCode;
+    const message =
+      LIQUIDITY_MESSAGES[code] ?? `Liquidity contract error #${contractCode}`;
+    return new LiquidityError(code, message, cause);
+  }
+
+  if (hasErrorStatus(raw)) {
+    return new LiquidityError(
+      LiquidityErrorCode.TransactionFailed,
+      `${LIQUIDITY_MESSAGES[LiquidityErrorCode.TransactionFailed]}: ${errorText(raw) || "unknown"}`,
+      cause,
+    );
+  }
+
+  return new LiquidityError(
+    LiquidityErrorCode.SimulationFailed,
+    `${LIQUIDITY_MESSAGES[LiquidityErrorCode.SimulationFailed]}: ${errorText(raw) || "unknown"}`,
+    cause,
+  );
+}
+
 // ─── Votes Errors ─────────────────────────────────────────────────────────────
 
 /**

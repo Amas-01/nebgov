@@ -69,6 +69,17 @@ export class LiquidityClient {
   }
 
   /**
+   * Get the current ledger sequence number from the network.
+   * Used to calculate default deadline windows.
+   */
+  private async getCurrentLedger(): Promise<number> {
+    return this.retry(async () => {
+      const status = await this.server.getLatestLedger();
+      return status.sequence;
+    });
+  }
+
+  /**
    * Fetch the current pool state. Throws if the pool has never been
    * initialized — prefer {@link getPoolSafe} when the pool's existence is
    * not guaranteed (e.g. before showing add-liquidity or swap UI).
@@ -175,6 +186,8 @@ export class LiquidityClient {
    * Deposit `amountA` and `amountB` into a pool and receive LP tokens. The
    * amounts map to `outcomeA` and `outcomeB` respectively.
    *
+   * @param deadlineLedger Optional ledger sequence after which the transaction expires.
+   *                        Defaults to current ledger + 12 (~60 seconds).
    * @param signUnsignedXdr Signs the prepared transaction XDR, e.g. a wallet's `signTransaction`.
    * @returns The transaction hash.
    */
@@ -186,7 +199,11 @@ export class LiquidityClient {
     amountB: bigint,
     minLpTokensOut: bigint,
     signUnsignedXdr: (xdr: string) => Promise<string>,
+    deadlineLedger?: number,
   ): Promise<string> {
+    // Calculate default deadline if not provided: current ledger + 12 (~60 seconds at 5s per ledger)
+    const deadline = deadlineLedger ?? ((await this.getCurrentLedger()) + 12);
+
     return this.submitWithSign(
       signerPublicKey,
       "add_liquidity",
@@ -197,6 +214,7 @@ export class LiquidityClient {
         nativeToScVal(amountA, { type: "i128" }),
         nativeToScVal(amountB, { type: "i128" }),
         nativeToScVal(minLpTokensOut, { type: "i128" }),
+        nativeToScVal(deadline, { type: "u32" }),
       ],
       signUnsignedXdr,
     );
@@ -205,6 +223,8 @@ export class LiquidityClient {
   /**
    * Burn `lpTokens` from a pool and withdraw the underlying reserves.
    *
+   * @param deadlineLedger Optional ledger sequence after which the transaction expires.
+   *                        Defaults to current ledger + 12 (~60 seconds).
    * @returns The transaction hash.
    */
   async removeLiquidityWithSign(
@@ -213,7 +233,11 @@ export class LiquidityClient {
     outcomeB: number,
     lpTokens: bigint,
     signUnsignedXdr: (xdr: string) => Promise<string>,
+    deadlineLedger?: number,
   ): Promise<string> {
+    // Calculate default deadline if not provided: current ledger + 12 (~60 seconds at 5s per ledger)
+    const deadline = deadlineLedger ?? ((await this.getCurrentLedger()) + 12);
+
     return this.submitWithSign(
       signerPublicKey,
       "remove_liquidity",
@@ -222,6 +246,7 @@ export class LiquidityClient {
         nativeToScVal(outcomeA, { type: "u32" }),
         nativeToScVal(outcomeB, { type: "u32" }),
         nativeToScVal(lpTokens, { type: "i128" }),
+        nativeToScVal(deadline, { type: "u32" }),
       ],
       signUnsignedXdr,
     );
@@ -230,6 +255,8 @@ export class LiquidityClient {
   /**
    * Swap `amountIn` of `outcomeIn` for at least `minAmountOut` of `outcomeOut`.
    *
+   * @param deadlineLedger Optional ledger sequence after which the transaction expires.
+   *                        Defaults to current ledger + 12 (~60 seconds).
    * @returns The transaction hash.
    */
   async swapWithSign(
@@ -239,7 +266,11 @@ export class LiquidityClient {
     amountIn: bigint,
     minAmountOut: bigint,
     signUnsignedXdr: (xdr: string) => Promise<string>,
+    deadlineLedger?: number,
   ): Promise<string> {
+    // Calculate default deadline if not provided: current ledger + 12 (~60 seconds at 5s per ledger)
+    const deadline = deadlineLedger ?? ((await this.getCurrentLedger()) + 12);
+
     return this.submitWithSign(
       signerPublicKey,
       "swap",
@@ -249,6 +280,7 @@ export class LiquidityClient {
         nativeToScVal(outcomeOut, { type: "u32" }),
         nativeToScVal(amountIn, { type: "i128" }),
         nativeToScVal(minAmountOut, { type: "i128" }),
+        nativeToScVal(deadline, { type: "u32" }),
       ],
       signUnsignedXdr,
     );

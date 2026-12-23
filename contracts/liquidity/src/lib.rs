@@ -105,6 +105,10 @@ pub enum LiquidityError {
     DepositTooSmall = 13,
     /// Token pair for an existing pool is missing from storage.
     PoolTokensNotFound = 14,
+    /// Contract has not been initialized yet.
+    NotInitialized = 15,
+    /// The deadline for this operation has been exceeded.
+    DeadlineExpired = 16,
 }
 
 #[contract]
@@ -128,7 +132,7 @@ impl LiquidityContract {
         env.storage()
             .instance()
             .get(&DataKey::Governor)
-            .unwrap_or_else(|| env.panic_with_error(LiquidityError::PoolNotFound))
+            .unwrap_or_else(|| env.panic_with_error(LiquidityError::NotInitialized))
     }
 
     /// Register a new pool's token addresses. Must be called once before adding liquidity.
@@ -198,12 +202,14 @@ impl LiquidityContract {
         };
 
         env.storage().persistent().set(&pool_key, &pool);
-        env.storage().persistent().extend_ttl(&pool_key, TTL_LEDGERS, TTL_LEDGERS);
-        let metadata_key = Self::pool_metadata_key(outcome_a, outcome_b);
         env.storage()
             .persistent()
-            .set(&metadata_key, &metadata);
-        env.storage().persistent().extend_ttl(&metadata_key, TTL_LEDGERS, TTL_LEDGERS);
+            .extend_ttl(&pool_key, TTL_LEDGERS, TTL_LEDGERS);
+        let metadata_key = Self::pool_metadata_key(outcome_a, outcome_b);
+        env.storage().persistent().set(&metadata_key, &metadata);
+        env.storage()
+            .persistent()
+            .extend_ttl(&metadata_key, TTL_LEDGERS, TTL_LEDGERS);
     }
 
     /// Add liquidity to a pool and mint LP shares.
@@ -221,9 +227,15 @@ impl LiquidityContract {
         amount_a: i128,
         amount_b: i128,
         min_lp_tokens_out: i128,
+        deadline_ledger: u32,
     ) -> (i128, i128) {
         extend_instance_ttl(&env);
         provider.require_auth();
+
+        // Check deadline before any state change or token transfer
+        if env.ledger().sequence() > deadline_ledger {
+            env.panic_with_error(LiquidityError::DeadlineExpired);
+        }
 
         if amount_a <= 0 || amount_b <= 0 {
             env.panic_with_error(LiquidityError::InvalidAmount);
@@ -301,9 +313,13 @@ impl LiquidityContract {
         position.lp_tokens = Self::checked_add(&env, position.lp_tokens, lp_tokens);
 
         env.storage().persistent().set(&pool_key, &pool);
-        env.storage().persistent().extend_ttl(&pool_key, TTL_LEDGERS, TTL_LEDGERS);
+        env.storage()
+            .persistent()
+            .extend_ttl(&pool_key, TTL_LEDGERS, TTL_LEDGERS);
         env.storage().persistent().set(&position_key, &position);
-        env.storage().persistent().extend_ttl(&position_key, TTL_LEDGERS, TTL_LEDGERS);
+        env.storage()
+            .persistent()
+            .extend_ttl(&position_key, TTL_LEDGERS, TTL_LEDGERS);
 
         // Interactions
         TokenClient::new(&env, &token_lo).transfer(
@@ -333,9 +349,15 @@ impl LiquidityContract {
         outcome_a: u32,
         outcome_b: u32,
         lp_tokens: i128,
+        deadline_ledger: u32,
     ) -> (i128, i128) {
         extend_instance_ttl(&env);
         provider.require_auth();
+
+        // Check deadline before any state change or token transfer
+        if env.ledger().sequence() > deadline_ledger {
+            env.panic_with_error(LiquidityError::DeadlineExpired);
+        }
 
         // Security: validate caller inputs before any state mutation or token transfer.
         // A failed check here leaves contract state unchanged.
@@ -396,9 +418,13 @@ impl LiquidityContract {
         position.lp_tokens -= lp_tokens;
 
         env.storage().persistent().set(&pool_key, &pool);
-        env.storage().persistent().extend_ttl(&pool_key, TTL_LEDGERS, TTL_LEDGERS);
+        env.storage()
+            .persistent()
+            .extend_ttl(&pool_key, TTL_LEDGERS, TTL_LEDGERS);
         env.storage().persistent().set(&position_key, &position);
-        env.storage().persistent().extend_ttl(&position_key, TTL_LEDGERS, TTL_LEDGERS);
+        env.storage()
+            .persistent()
+            .extend_ttl(&position_key, TTL_LEDGERS, TTL_LEDGERS);
 
         // Interactions
         TokenClient::new(&env, &token_lo).transfer(
@@ -430,9 +456,15 @@ impl LiquidityContract {
         outcome_out: u32,
         amount_in: i128,
         min_amount_out: i128,
+        deadline_ledger: u32,
     ) -> i128 {
         extend_instance_ttl(&env);
         trader.require_auth();
+
+        // Check deadline before any state change or token transfer
+        if env.ledger().sequence() > deadline_ledger {
+            env.panic_with_error(LiquidityError::DeadlineExpired);
+        }
 
         if outcome_in == outcome_out {
             env.panic_with_error(LiquidityError::SameOutcome);
@@ -493,7 +525,9 @@ impl LiquidityContract {
             pool.reserve_a -= amount_out_with_fee;
         }
         env.storage().persistent().set(&pool_key, &pool);
-        env.storage().persistent().extend_ttl(&pool_key, TTL_LEDGERS, TTL_LEDGERS);
+        env.storage()
+            .persistent()
+            .extend_ttl(&pool_key, TTL_LEDGERS, TTL_LEDGERS);
 
         // Interactions
         TokenClient::new(&env, &token_in).transfer(
@@ -507,7 +541,15 @@ impl LiquidityContract {
             &amount_out_with_fee,
         );
 
-        emit_swap(&env, &trader, outcome_in, outcome_out, amount_in, amount_out_with_fee, fee);
+        emit_swap(
+            &env,
+            &trader,
+            outcome_in,
+            outcome_out,
+            amount_in,
+            amount_out_with_fee,
+            fee,
+        );
 
         amount_out_with_fee
     }
@@ -537,7 +579,9 @@ impl LiquidityContract {
         let old_fee_bps = pool.fee_bps;
         pool.fee_bps = fee_bps;
         env.storage().persistent().set(&pool_key, &pool);
-        env.storage().persistent().extend_ttl(&pool_key, TTL_LEDGERS, TTL_LEDGERS);
+        env.storage()
+            .persistent()
+            .extend_ttl(&pool_key, TTL_LEDGERS, TTL_LEDGERS);
         emit_pool_fee_updated(&env, outcome_a, outcome_b, old_fee_bps, fee_bps);
     }
 
@@ -650,7 +694,13 @@ impl LiquidityContract {
     }
 
     fn require_governor(env: &Env, caller: &Address) {
-        if caller != &Self::governor(env.clone()) {
+        let governor_key = DataKey::Governor;
+        let governor: Address = env
+            .storage()
+            .instance()
+            .get(&governor_key)
+            .unwrap_or_else(|| env.panic_with_error(LiquidityError::NotInitialized));
+        if caller != &governor {
             env.panic_with_error(LiquidityError::NotGovernor);
         }
     }
